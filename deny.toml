@@ -43,6 +43,7 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 deny = [
     # Explicitly forbid vulnerable snow versions (RUSTSEC-2026-0626: CipherState rollback bug)
     { crate = "snow:<0.10.2", reason = "RUSTSEC-2026-0626: CipherState rollback bug" },

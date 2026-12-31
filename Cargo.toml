@@ -66,11 +66,11 @@ zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.6"
 
 # Internal crates
-rnova-proto = { path = "crates/rnova-proto" }
-rnova-crypto = { path = "crates/rnova-crypto" }
-rnova-webrtc = { path = "crates/rnova-webrtc" }
-rnova-capture = { path = "crates/rnova-capture" }
-rnova-encode = { path = "crates/rnova-encode" }
-rnova-audio = { path = "crates/rnova-audio" }
-rnova-input = { path = "crates/rnova-input" }
-rnova-core = { path = "crates/rnova-core" }
+rnova-proto = { path = "crates/rnova-proto", version = "0.1.0" }
+rnova-crypto = { path = "crates/rnova-crypto", version = "0.1.0" }
+rnova-webrtc = { path = "crates/rnova-webrtc", version = "0.1.0" }
+rnova-capture = { path = "crates/rnova-capture", version = "0.1.0" }
+rnova-encode = { path = "crates/rnova-encode", version = "0.1.0" }
+rnova-audio = { path = "crates/rnova-audio", version = "0.1.0" }
+rnova-input = { path = "crates/rnova-input", version = "0.1.0" }
+rnova-core = { path = "crates/rnova-core", version = "0.1.0" }
