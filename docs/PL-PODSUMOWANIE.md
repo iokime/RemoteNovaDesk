@@ -87,8 +87,9 @@ Szczegóły flag NVENC / AMF / oneVPL i negocjacji kodeków: [architecture/video
 
 ---
 
-## 6. Clean-Room i dalsze kroki (Faza 1 MVP)
+## 6. Status wdrożenia `v0.1.0`, Clean-Room i szybki start
 
 - Niniejsze repozytorium jest w **100% clean-room** (nie zawiera żadnych materiałów reverse-engineered, prywatnych specyfikacji ani binariów).
-- Automatyczny workflow GitHub Actions ([.github/workflows/hygiene-and-clean-room.yml](../.github/workflows/hygiene-and-clean-room.yml)) pilnuje reguł czystości repozytorium przy każdym pushu i PR.
-- **Kolejny krok (szczegóły w [ROADMAP.md](ROADMAP.md)):** Utworzenie workspace'u Cargo (`rnova-proto`, `rnova-crypto`, `rnova-webrtc`, `rnova-signal`), pierwszego hosta Windows (DXGI → NVENC/AMF/oneVPL → `str0m` + `SendInput` z filtrem `AltGr`) oraz minimalnego klienta Web PWA hostowanego osobno.
+- Automatyczne workflow GitHub Actions ([hygiene-and-clean-room.yml](../.github/workflows/hygiene-and-clean-room.yml) i [ci.yml](../.github/workflows/ci.yml)) sprawdzają higienę clean-room, `cargo fmt`, `cargo clippy -- -D warnings`, testy Rust na Ubuntu i Windows, testy/build Web PWA, build Android APK oraz audyt licencji `cargo-deny`.
+- **Zaimplementowane komponenty:** `rnova-proto`, `rnova-crypto` (z obsługą sprzętowego Windows TPM 2.0 CNG), `rnova-webrtc` (`str0m` + `dimpl` + STUN + TURN REST + test loopback P2P), `rnova-signal` (`axum 0.8` + STUN + `AUTH_MODE=accounts` SQLite WAL + E2EE Vault), `rnova-capture` (DXGI + VFR pacer), `rnova-encode` (NVENC/AMF/oneVPL probe + `quirks.toml` + Split-Chroma 4:4:4), `rnova-audio` (Opus + RFC 2198 RED), `rnova-input` (`AltGr` filter, `SendInput`, WOL, allowlista PortMap), `rnova-core`, `apps/host-windows` (`rnova-probe`, `rnova-broker`, `rnova-net --serve`, `rnova-desktop`), `apps/client-desktop` (`eframe`/`wgpu`/`egui`), `apps/client-web` (TypeScript PWA) oraz `apps/client-android` (Kotlin/Compose + StrongBox/TEE).
+- **Dalsze kroki (szczegóły w [ROADMAP.md](ROADMAP.md)):** instalator usługi Windows 3-procesowej z `AppContainer`/`uiAccess` i IPC named-pipe, żywa pompa klatek DXGI→NVENC/AMF/oneVPL, most `jni` Android↔`rnova-core`, prezentacja D3D11 Flip Model `ALLOW_TEARING`, `SignPath.io`, Microsoft Store MSIX oraz niezależny audyt kryptograficzny.

@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "rnova-host"
+description = "RemoteNovaDesk 3-process Windows host (rnova-broker, rnova-net, rnova-desktop) + sandboxed startup GPU probe (rnova-probe)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rnova-probe"
+path = "src/bin/rnova-probe.rs"
+
+[[bin]]
+name = "rnova-broker"
+path = "src/bin/rnova-broker.rs"
+
+[[bin]]
+name = "rnova-net"
+path = "src/bin/rnova-net.rs"
+
+[[bin]]
+name = "rnova-desktop"
+path = "src/bin/rnova-desktop.rs"
+
+[dependencies]
+rnova-proto.workspace = true
+rnova-crypto.workspace = true
+rnova-webrtc.workspace = true
+rnova-capture.workspace = true
+rnova-encode.workspace = true
+rnova-audio.workspace = true
+rnova-input.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+str0m.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

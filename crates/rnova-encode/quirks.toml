@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Open Community Hardware Quirk Profiles for RemoteNovaDesk
+# Authored strictly from public hardware specifications and community testing.
+# Users may inspect, override, or disable any rule locally.
+
+[[quirk]]
+id = "pre_pascal_hevc_off"
+description = "Disable hardware HEVC encode on legacy pre-Pascal GPUs lacking HEVC B/Main10 support"
+platform = "windows"
+gpu_regex = "(?i)(GTX\\s*[567]\\d{2}|GT\\s*[567]\\d{2}|Radeon\\s*HD\\s*[567])"
+disable_hevc = true
+
+[[quirk]]
+id = "amd_vcn_no_hw_444"
+description = "AMD VCN encoders operate in 4:2:0; route O1 Office Crisp Text to Tier-2 Split-Chroma 4:2:0"
+platform = "windows"
+gpu_regex = "(?i)(AMD|Radeon)"
+force_split_chroma_444 = true
+
+[[quirk]]
+id = "older_intel_igpu_cap_1080p60"
+description = "Limit older pre-Gen12 Intel iGPUs for stable low-latency gaming"
+platform = "windows"
+gpu_regex = "(?i)Intel.*(HD\\s*Graphics\\s*5\\d{2}|UHD\\s*Graphics\\s*6\\d{2})"
+max_fps = 60

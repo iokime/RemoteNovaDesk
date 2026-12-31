@@ -1,59 +1,113 @@
 # RemoteNovaDesk
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Status: Architecture & RFC Phase](https://img.shields.io/badge/Status-Architecture%20%26%20RFC%20Phase-orange.svg)](docs/ROADMAP.md)
+[![CI](https://github.com/iokime/RemoteNovaDesk/actions/workflows/ci.yml/badge.svg)](https://github.com/iokime/RemoteNovaDesk/actions/workflows/ci.yml)
+[![Hygiene & Clean-Room](https://github.com/iokime/RemoteNovaDesk/actions/workflows/hygiene-and-clean-room.yml/badge.svg)](https://github.com/iokime/RemoteNovaDesk/actions/workflows/hygiene-and-clean-room.yml)
 [![Clean-Room Policy](https://img.shields.io/badge/Engineering-Clean--Room-green.svg)](CLEAN_ROOM.md)
 
 **RemoteNovaDesk** is an open-source, commercially permissive (**Apache-2.0**), zero-trust peer-to-peer remote desktop designed to unite **ultra-low-latency gaming (up to 1080p@144 / 4K@120 HDR)** and **razor-sharp office productivity (4:4:4 chroma + smart VFR)** across **Windows Host → Windows / Android / Web Browser** — brokered exclusively by a **tiny, untrusted €4/month VPS** that never sees decrypted media, input, or private keys.
 
-> **Project Phase Notice:** This repository currently holds the complete, audited **Phase 0 Architecture, Security Threat Model, Video/Audio Pipeline Spec, Networking/VPS Blueprint, ADRs, and Self-Host Templates** before Phase 1 implementation begins. No pre-built binaries or `rnova-signal` container images are published yet.
+---
+
+## Repository Structure (`v0.1.0`)
+
+```text
+RemoteNovaDesk/
+├── crates/
+│   ├── rnova-proto/        # Canonical CBOR (ciborium), 5 presets, binary input-rt codec, path sanitizer
+│   ├── rnova-crypto/       # ECDSA P-256 (TPM 2.0 CNG + SW), Noise+SIGMA, SDP pinning, COSE_Sign1 PKI/CRL, Vault, BLAKE3 audit
+│   ├── rnova-webrtc/       # Sans-I/O str0m + dimpl (pure-Rust crypto), RFC 8489 STUN, TURN REST HMAC, P2P loopback
+│   ├── rnova-capture/      # Windows DXGI adapter/output enumeration + Smart 3-state VFR pacer + SyntheticCapture
+│   ├── rnova-encode/       # Runtime DLL probes (NVENC/AMF/oneVPL), HLSL/WGSL Split-Chroma 4:4:4, quirks.toml
+│   ├── rnova-audio/        # Opus SDP generator (Gaming 10ms + RFC 2198 Audio RED vs Office 20ms + LBRR + DTX)
+│   ├── rnova-input/        # Polish AltGr filter, MouseCoalescer, WOL magic packet, PortMap allowlist, SendInput
+│   └── rnova-core/         # Shared ClientSessionController orchestrating presets, audio, quirks, and input
+├── server/
+│   ├── signaling/          # rnova-signal (axum 0.8 + embedded UDP STUN + optional SQLite WAL accounts & E2EE vault)
+│   └── deploy/             # €4/mo VPS Docker Compose + Caddy + optional coturn profile
+└── apps/
+    ├── host-windows/       # rnova-probe, rnova-broker (TPM/QR/Assist/WOL/Diag), rnova-net (--serve), rnova-desktop
+    ├── client-desktop/     # Native desktop client (eframe / wgpu / egui)
+    ├── client-web/         # Independently hosted TypeScript Web PWA (WebCrypto, WebAuthn PRF, Pointer/Keyboard Lock)
+    └── client-android/     # Kotlin + Jetpack Compose client (StrongBox/TEE Keystore, MediaCodec KEY_LOW_LATENCY=1)
+```
 
 ---
 
 ## Core Design Principles
 
-- **100% Apache-2.0 Open Source** — Free to inspect, modify, self-host, and use commercially with zero AGPL/GPL copyleft lock-in.
-- **Zero-Trust, Untrusted VPS Signaling** — The signaling VPS (`1 vCPU / 1 GB RAM`, ~€4/mo) only brokers ephemeral, end-to-end encrypted signaling envelopes and lightweight STUN (with optional `AUTH_MODE=accounts` SQLite WAL for **Google OIDC / Email OTP / SMS OTP** + opaque **Zero-Knowledge E2EE Key Vault**). **100% of video, audio, and input flows P2P** directly between sender and receiver.
-- **Hardware-Backed E2EE Everywhere** — Uniform **ECDSA P-256** device identities stored in **Windows TPM 2.0 (CNG)**, **Android StrongBox/TEE**, and **Web Crypto (`extractable: false`) + WebAuthn PRF**, paired with an **ephemeral X25519 Noise tunnel**, pinned SHA-256 DTLS fingerprints, and post-DTLS DataChannel confirmation MACs.
-- **Browser Origin Separation** — The Web PWA is served strictly from an independent immutable static host (e.g., GitHub Pages / Cloudflare Pages), never from the untrusted signaling VPS, and receives short-TTL, capability-scoped delegated certificates.
-- **Dual-Purpose Live Presets & Productivity Extras** — Switch seamlessly mid-session between **3 Gaming presets** (CBR, 1-frame VBV, Intra-Refresh, HDR10) and **2 Office presets** (Smart VFR idle heartbeat, 3-tier **4:4:4 crisp text** ladder, low-bandwidth mobile mode), plus **Wake-on-LAN**, **Port Mapping over WebRTC**, **Remote Assist guest codes**, sandboxed **`rnova-probe` + `quirks.toml`**, and a **signed auto-updater**.
+- **100% Apache-2.0 Open Source** — Free to inspect, modify, self-host, and use commercially with zero AGPL/GPL copyleft lock-in (continuously audited via `cargo-deny`).
+- **Zero-Trust, Untrusted VPS Signaling** — `rnova-signal` (`1 vCPU / 1 GB RAM`, ~€4/mo) only brokers ephemeral E2EE signaling envelopes and lightweight UDP STUN (with optional `AUTH_MODE=accounts` SQLite WAL for **Google OIDC + PKCE / Email OTP / opt-in SMS OTP** + opaque **Zero-Knowledge E2EE Key Vault**). **100% of video, audio, and input flows P2P.**
+- **Hardware-Backed E2EE Everywhere** — Uniform **ECDSA P-256** device identities stored in **Windows TPM 2.0 (CNG)**, **Android StrongBox/TEE**, and **Web Crypto (`extractable: false`) + WebAuthn PRF**, paired with an **ephemeral X25519 Noise tunnel** (`snow 0.10.3`), strict pinned SHA-256 DTLS fingerprints, and post-DTLS DataChannel confirmation MACs.
+- **Browser Origin Separation** — The Web PWA is served strictly from an independent immutable static host (e.g., GitHub Pages / Cloudflare Pages) with strict CSP + COOP/COEP (`public/_headers`), never from the untrusted signaling VPS.
+- **Dual-Purpose Live Presets & Productivity Extras** — **3 Gaming presets** (G1 Competitive, G2 Balanced, G3 4K HDR10) + **2 Office presets** (O1 Crisp 4:4:4 VFR, O2 Low-BW ≤6 Mbps VFR), **Wake-on-LAN**, **Port Mapping allowlist**, **Remote Assist guest codes**, sandboxed **`rnova-probe` + `quirks.toml`**, and **BLAKE3 tamper-evident audit logging**.
 - **Strict Clean-Room Discipline** — Engineered exclusively from public IETF/W3C standards, official OS/GPU vendor APIs, and audited permissively licensed libraries. See [CLEAN_ROOM.md](CLEAN_ROOM.md).
 
 ---
 
-## High-Level Architecture
+## Quickstart (Build & Test)
 
-```text
-  [Client: Windows / Android / Web PWA]               [Host: Windows 10/11 PC]
-    │  ECDSA P-256 HW Key (TPM / StrongBox /            │  3-Process Privilege Separation:
-    │  WebCrypto+PRF) + Short-TTL Cert                  │  1. rnova-net     (AppContainer / Low IL)
-    │                                                   │  2. rnova-broker  (Session 0 SYSTEM + TPM)
-    ├──── 1. WSS TLS 1.3 (Noise E2EE Envelope) ──►      │  3. rnova-desktop (uiAccess / Winlogon shim)
-    │             [Untrusted €4/mo VPS]                 │
-    │             axum + embedded STUN                  │◄── 1. WSS TLS 1.3
-    │             (no keys, no DB, no media)            │
-    │                                                   │
-    ├════════ 2. Direct P2P WebRTC (UDP / ICE) ═════════┤
-    │  str0m + dimpl (DTLS 1.2/1.3) + aws-lc-rs         │
-    │  Pinned SHA-256 Cert · host=passive/client=active │
-    │  SRTP Video (H.264/HEVC/AV1) + Opus Audio         │
-    │  PR-SCTP DataChannels: input-rt (unrel) + control │
+### 1. Rust Workspace (Core, Signaling, Host, Desktop Client)
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-*(Even if a corporate firewall or double-CGNAT forces an optional BYO-TURN / rate-limited emergency relay, DTLS-SRTP and Noise confirmation remain end-to-end encrypted — the relay cannot view video, hear audio, or inject keystrokes.)*
+### 2. Windows Host Utilities
 
----
+```bash
+# Probe GPU adapters, hardware encoders (NVENC/AMF/oneVPL), quirks.toml, and TPM 2.0
+cargo run -p rnova-host --bin rnova-probe
 
-## Competitive Positioning
+# Hardware identity & host routing ID (uses Windows TPM 2.0 CNG when available)
+cargo run -p rnova-host --bin rnova-broker -- --status
 
-| Feature | RemoteNovaDesk | RustDesk | Sunshine / Apollo | Parsec | StarDesk | MeshCentral | Selkies |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **License** | **Apache-2.0** | AGPL-3.0 | GPL-3.0 | Proprietary | Proprietary | Apache-2.0 | MPL-2.0 |
-| **Self-Hosted Untrusted VPS P2P** | **Yes (~€4/mo)** | `hbbs`/`hbbr` | LAN / external VPN | SaaS only | SaaS only | Central Node.js | Linux container |
-| **Windows Host → Win / Android / Web** | **Yes (all 3)** | Web limited/Pro | No native Web | Yes | No native Web | Browser IT only | Linux host only |
-| **120–144 FPS HDR Gaming** | **Yes** | Limited | Excellent | Excellent | Yes (PRO) | No | Partial |
-| **4:4:4 Text + Smart VFR (No Paywall)** | **Yes (3-tier)** | No | External/partial | Paid Warp/Teams | PRO tier | No | No |
-| **HW-Backed Zero-Trust Fleet PKI** | **Yes (P-256 + CRL)** | Basic keypair | PIN pairing | Vendor cloud | Vendor cloud | Account/2FA | Token |
+# Generate one-time Remote Assist guest code or device pairing QR URI
+cargo run -p rnova-host --bin rnova-broker -- --assist wss://signal.example.com/v1/ws
+cargo run -p rnova-host --bin rnova-broker -- --pair wss://signal.example.com/v1/ws
+
+# Send Wake-on-LAN magic packet or export zero-telemetry diagnostic bundle
+cargo run -p rnova-host --bin rnova-broker -- --wol AA:BB:CC:DD:EE:FF
+cargo run -p rnova-host --bin rnova-broker -- --export-diag diag.json
+
+# Run signaling + P2P worker against a live rnova-signal server
+cargo run -p rnova-host --bin rnova-net -- --serve ws://127.0.0.1:8080/v1/ws
+```
+
+### 3. Signaling Server (`rnova-signal`)
+
+```bash
+# Zero-database mode (default)
+BIND_HTTP=0.0.0.0:8080 BIND_STUN_V4=0.0.0.0:3478 cargo run -p rnova-signal
+
+# Optional account/vault mode (SQLite WAL + Google OIDC / Email OTP / E2EE Vault)
+AUTH_MODE=accounts DATABASE_URL=sqlite:///data/rnova.db?mode=rwc cargo run -p rnova-signal
+```
+
+### 4. Native Desktop Client
+
+```bash
+cargo run -p rnova-client
+```
+
+### 5. Web PWA (`apps/client-web`)
+
+```bash
+cd apps/client-web
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+### 6. Android Client (`apps/client-android`)
+
+```bash
+cd apps/client-android
+gradle testDebugUnitTest assembleDebug
+```
 
 ---
 
@@ -81,22 +135,15 @@
 - **License Compatibility Matrix:** [docs/licensing/LICENSE_MATRIX.md](docs/licensing/LICENSE_MATRIX.md)
 - **Video & Audio Codec Patent Strategy:** [docs/licensing/CODEC_PATENTS.md](docs/licensing/CODEC_PATENTS.md)
 - **Roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md)
-- **Architecture Decision Records (ADRs):**
-  - [ADR 0001 — Apache-2.0 Licensing & Clean-Room Policy](docs/adr/0001-apache-2-0-and-clean-room-policy.md)
-  - [ADR 0002 — WebRTC `str0m` & Untrusted VPS Signaling](docs/adr/0002-webrtc-str0m-and-untrusted-vps-signaling.md)
-  - [ADR 0003 — ECDSA P-256 Hardware Identity & Noise Binding](docs/adr/0003-ecdsa-p256-hardware-identity-and-noise-binding.md)
-  - [ADR 0004 — Direct Hardware Codecs & 3-Tier 4:4:4 Strategy](docs/adr/0004-direct-hw-codecs-and-3-tier-444-strategy.md)
-  - [ADR 0005 — Shared Rust Core & Native Client Shells](docs/adr/0005-shared-rust-core-and-native-client-shells.md)
-  - [ADR 0006 — Two-Plane Account Auth & Zero-Knowledge E2EE Key Vault](docs/adr/0006-two-plane-account-auth-and-e2ee-key-vault.md)
-- **RFC Process & Templates:** [docs/rfcs/README.md](docs/rfcs/README.md)
-- **VPS Self-Host Deploy Blueprint:** [server/deploy/README.md](server/deploy/README.md)
+- **ADRs:** [0001](docs/adr/0001-apache-2-0-and-clean-room-policy.md) · [0002](docs/adr/0002-webrtc-str0m-and-untrusted-vps-signaling.md) · [0003](docs/adr/0003-ecdsa-p256-hardware-identity-and-noise-binding.md) · [0004](docs/adr/0004-direct-hw-codecs-and-3-tier-444-strategy.md) · [0005](docs/adr/0005-shared-rust-core-and-native-client-shells.md) · [0006](docs/adr/0006-two-plane-account-auth-and-e2ee-key-vault.md)
+- **Self-Host VPS Blueprint:** [server/deploy/README.md](server/deploy/README.md)
 
 ---
 
 ## Governance, Security & Contributing
 
-- **Security Vulnerabilities:** Please report privately as described in [SECURITY.md](SECURITY.md).
-- **Clean-Room Rules:** Mandatory for all contributors — read [CLEAN_ROOM.md](CLEAN_ROOM.md).
-- **Contributing & DCO:** Contributions require `git commit -s` (DCO 1.1) and passing `cargo-deny` / hygiene checks — see [CONTRIBUTING.md](CONTRIBUTING.md).
-- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-- **License:** [Apache License, Version 2.0](LICENSE) · [NOTICE](NOTICE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Security Vulnerabilities:** [SECURITY.md](SECURITY.md)
+- **Clean-Room Rules:** [CLEAN_ROOM.md](CLEAN_ROOM.md)
+- **Contributing & DCO (`git commit -s`):** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **License:** [Apache License, Version 2.0](LICENSE) · [NOTICE](NOTICE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

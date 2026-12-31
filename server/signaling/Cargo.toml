@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "rnova-signal"
+description = "Zero-trust RemoteNovaDesk signaling server (axum 0.8 + embedded RFC 8489 STUN + optional AUTH_MODE=accounts SQLite WAL for Google OIDC / Email & SMS OTP / E2EE Vault)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rnova-signal"
+path = "src/main.rs"
+
+[dependencies]
+rnova-proto.workspace = true
+rnova-crypto.workspace = true
+rnova-webrtc.workspace = true
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+dashmap.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+hex.workspace = true
+base64.workspace = true
+uuid.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+rusqlite = { version = "0.33", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true
+str0m.workspace = true
+tempfile = "3.19"

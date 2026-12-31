@@ -23,6 +23,8 @@ allow = [
     "MIT-0",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
     "ISC",
     "Zlib",
     "CC0-1.0",
@@ -30,11 +32,10 @@ allow = [
     "Unicode-DFS-2016",
     "OpenSSL",
 ]
-# Explicit weak-copyleft policy: deny by default; allow ONLY if reviewed via ADR.
-# Example (uncomment ONLY if UniFFI is formally adopted over `jni` in a future ADR):
-# [[licenses.exceptions]]
-# allow = ["MPL-2.0"]
-# crate = "uniffi"
+# Explicit weak-copyleft / font exceptions: deny by default; allow ONLY reviewed crates.
+[[licenses.exceptions]]
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+crate = "epaint_default_fonts"
 
 [licenses.private]
 ignore = true

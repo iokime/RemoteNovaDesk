@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "rnova-audio"
+description = "Opus SDP profile generator (10ms CELT + RFC 2198 Audio RED for gaming; 20ms AUDIO + LBRR + DTX for office), RFC 2198 RED packetizer, and WASAPI loopback helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rnova-proto.workspace = true
+thiserror.workspace = true

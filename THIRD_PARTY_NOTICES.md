@@ -1,71 +1,68 @@
 # Third-Party Notices
 
-This file tracks third-party open-source components **planned or integrated** into RemoteNovaDesk. During Phase 0 (Architecture & RFC Phase), no third-party source code or binaries are vendored in this repository. As crates, packages, and optional drivers are added in Phases 1–4, this file will be updated with exact versions, copyright notices, and verbatim license texts as required.
+This file tracks third-party open-source components integrated into **RemoteNovaDesk** (`v0.1.0`) or planned as optional external installers. All bundled dependencies are verified by `cargo-deny` (`deny.toml`) and allow commercial modification and redistribution under **Apache-2.0**.
 
 For the full compatibility audit and exclusion list, see [docs/licensing/LICENSE_MATRIX.md](docs/licensing/LICENSE_MATRIX.md).
 
 ---
 
-## Core Rust / Networking / Crypto (Planned)
+## Core Rust Workspace Dependencies (Integrated in `Cargo.lock`)
 
-| Component | Upstream | License | Notes |
+| Component | Version / Source | License | Notes |
 | :--- | :--- | :--- | :--- |
-| `str0m` | `algesten/str0m` | `MIT OR Apache-2.0` | Sans-I/O WebRTC core |
-| `dimpl` | `algesten/dimpl` | `MIT OR Apache-2.0` | DTLS 1.2/1.3 stack |
-| `aws-lc-rs` | `aws/aws-lc-rs` | `ISC AND Apache-2.0` | Cryptographic backend |
-| `snow` | `mcginty/snow` | `MIT OR Apache-2.0` | Pin `>= 0.10.2` (`RUSTSEC-2026-0626`) |
-| `p256`, `ecdsa`, `sha2`, `hkdf`, `argon2`, `aes-gcm`, `chacha20poly1305` | `RustCrypto` | `MIT OR Apache-2.0` | Audited RustCrypto primitives |
-| `x25519-dalek`, `ed25519-dalek` | `dalek-cryptography` | `MIT OR Apache-2.0` / `BSD-3-Clause` | Ephemeral DH & optional utilities |
-| `blake3` | `BLAKE3-team/BLAKE3` | `CC0-1.0 OR Apache-2.0` | Audit log hash chaining |
-| `coset`, `ciborium` | `google/coset`, `enarx/ciborium` | `Apache-2.0` | Canonical CBOR / `COSE_Sign1` certs |
-| `zeroize`, `subtle` | `RustCrypto`, `dalek-cryptography` | `MIT OR Apache-2.0` / `BSD-3-Clause` | Secret zeroization & constant-time compare |
-| `portmapper`, `igd-next`, `crab_nat` | `n0-computer`, `dariusc93` | `MIT OR Apache-2.0` / `MIT` | UPnP / NAT-PMP / PCP host port mapping |
-| `rtc-stun`, `rtc-turn`, `stun-rs` | `webrtc-rs`, `sajjkure` | `MIT OR Apache-2.0` | Modular STUN/TURN helpers |
-| `if-addrs`, `mdns-sd` | OSS crates | `MIT OR Apache-2.0` | LAN interface discovery & `.local` mDNS |
-| `axum`, `tokio`, `dashmap`, `tower_governor`, `mimalloc` | Tokio / OSS | `MIT` / `MIT OR Apache-2.0` | VPS signaling server |
-| `openidconnect`, `oauth2`, `reqwest`, `sqlx` | OSS | `MIT OR Apache-2.0` | Optional `AUTH_MODE=accounts` (Google OIDC + SQLite WAL + webhooks) |
-| `lettre` | `lettre/lettre` | `MIT` | Optional SMTP Email OTP delivery |
-| `windows` / `windows-sys` | `microsoft/windows-rs` | `MIT OR Apache-2.0` | Official Windows API projections |
-| `winit`, `wgpu`, `egui`, `tauri` | OSS | `MIT OR Apache-2.0` | Desktop client UI & rendering |
-| `xterm.js` | `xtermjs/xterm.js` | `MIT` | Optional remote terminal frontend (`ConPTY`) |
-| `jni` | `jni-rs/jni-rs` | `MIT OR Apache-2.0` | Android native bridge (preferred over MPL-2.0) |
+| `str0m` / `dimpl` / `str0m-rust-crypto` | `0.26` / `0.9` / `0.7` | `MIT OR Apache-2.0` | Sans-I/O WebRTC, DTLS 1.2/1.3, pure-Rust crypto backend |
+| `aws-lc-rs` / `aws-lc-sys` / `ring` | transitive via `rustls` / `str0m` | `ISC AND (Apache-2.0 OR ISC)` | TLS/DTLS cryptographic backends |
+| `snow` | `0.10.3` (pinned `>= 0.10.2`) | `MIT OR Apache-2.0` | Noise protocol (`RUSTSEC-2026-0626` patched) |
+| `p256`, `ecdsa`, `sha2`, `sha1`, `hmac`, `hkdf`, `argon2`, `aes-gcm`, `chacha20poly1305` | `RustCrypto` | `MIT OR Apache-2.0` | Audited RustCrypto primitives |
+| `blake3` | `1.8` | `CC0-1.0 OR Apache-2.0` | Audit log hash chaining & routing IDs |
+| `coset`, `ciborium` | `0.4` / `0.2` | `Apache-2.0` | Canonical CBOR / `COSE_Sign1` certs |
+| `zeroize`, `subtle` | `1.8` / `2.6` | `MIT OR Apache-2.0` / `BSD-3-Clause` | Secret zeroization & constant-time compare |
+| `axum`, `tokio`, `tokio-tungstenite`, `dashmap`, `tower-http`, `reqwest` | `0.8` / `1.x` / `0.26` / `6.x` / `0.6` / `0.12` | `MIT` / `MIT OR Apache-2.0` | Signaling server, WS relay, HTTP OIDC exchange |
+| `rusqlite` (`bundled`) | `0.33` | `MIT` | Optional `AUTH_MODE=accounts` embedded SQLite WAL |
+| `if-addrs`, `libloading`, `toml`, `regex`, `chrono`, `uuid`, `hex`, `base64` | crates.io | `MIT OR Apache-2.0` / `MIT OR BSD-3-Clause` | Networking, runtime DLL probing, `quirks.toml` |
+| `windows` | `0.61` (`microsoft/windows-rs`) | `MIT OR Apache-2.0` | Official Windows CNG TPM 2.0, DXGI, `SendInput` APIs |
+| `eframe`, `egui`, `egui-wgpu`, `wgpu`, `winit` | `0.31` / `24.x` / `0.30` | `MIT OR Apache-2.0` | Native cross-platform desktop client |
+| `clipboard-win`, `error-code` | transitive via `arboard`/`eframe` | `BSL-1.0` | Permissive Boost Software License 1.0 |
+| `webpki-roots` | transitive via `reqwest`/`rustls` | `CDLA-Permissive-2.0` | Permissive Mozilla CA root bundle |
+| `epaint_default_fonts` | transitive via `eframe` | `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0` | Font-only exception explicitly scoped in `deny.toml` |
 
-## Video, Audio & Codec APIs (Planned — Hardware APIs + Royalty-Free Primary)
+## Web PWA Dependencies (`apps/client-web/package-lock.json`)
 
-| Component | Upstream | License | Compliance Rule |
-| :--- | :--- | :--- | :--- |
-| `nv-codec-headers` (`ffnvcodec`) | `FFmpeg/nv-codec-headers` | `MIT` | Headers ONLY; dynamically load `nvEncodeAPI64.dll`. **NEVER** vendor proprietary NVIDIA SDK helpers. |
-| AMD AMF headers | `GPUOpen-LibrariesAndSDKs/AMF` | `MIT` | Headers ONLY; dynamically load `amfrt64.dll`. Exclude optional LGPL sub-components. |
-| Intel oneVPL (`libvpl`) | `intel/libvpl` | `MIT` | Permissive dispatcher loading system Intel GPU runtime. |
-| `libopus` (`audiopus`) | `xiph/opus` | `BSD-3-Clause` (`ISC` bindings) | Royalty-free RFC 6716 real-time audio. |
-| `speexdsp` resampler | `xiph/speexdsp` | `BSD-3-Clause` | 48 kHz audio resampling. |
-| `dav1d` (optional SW fallback) | `videolan/dav1d` | `BSD-2-Clause` | Royalty-free AV1 software decode fallback. |
+| Component | License | Notes |
+| :--- | :--- | :--- |
+| `typescript` | `Apache-2.0` | Type checking (`tsc --noEmit`) |
+| `vite` | `MIT` | Static bundler (served from independent origin) |
+| `vitest` | `MIT` | Unit test runner |
 
-## Optional External Windows Drivers (Separate Installers — NOT Vendored in Core)
+## Android Client Dependencies (`apps/client-android`)
+
+| Component | License | Notes |
+| :--- | :--- | :--- |
+| `AndroidKeyStore`, Jetpack Compose BOM (`2025.04.01`), `androidx.biometric`, `androidx.browser` | `Apache-2.0` | Hardware StrongBox/TEE P-256 identity & Compose UI |
+| `junit:junit:4.13.2` | `EPL-1.0` (test-only) | JVM unit tests only; never bundled in release APK |
+
+## Hardware Video APIs (Dynamically Loaded — Zero Bundled Proprietary SDK Code)
+
+- **NVIDIA NVENC:** Dynamically probes `nvEncodeAPI64.dll` via `libloading` (`NvEncodeAPIGetMaxSupportedVersion`). **Zero proprietary NVIDIA SDK files** are vendored.
+- **AMD AMF:** Dynamically probes `amfrt64.dll` via `libloading` (`AMFQueryVersion`).
+- **Intel oneVPL:** Dynamically probes `libvpl.dll` / `vpl.dll` / `libmfx64-gen.dll`.
+
+## Optional External Windows Drivers (Separate Installers — NOT Vendored)
 
 | Component | Upstream | License | Compliance Rule |
 | :--- | :--- | :--- | :--- |
 | `Virtual-Display-Driver` | `VirtualDrivers/Virtual-Display-Driver` | `MIT` + `MS-PL` | Windows IddCx UMDF 2.x; preserve MS-PL §3(D) on any MS-PL-derived source. |
 | `SudoVDA` | `SudoMaker/SudoVDA` | `MIT` / `CC0` + `MS-PL` | Windows IddCx UMDF 2.x; must be properly signed (no self-signed Root CA injection). |
-| `Virtual-Audio-Driver` | `VirtualDrivers/Virtual-Audio-Driver` | `MIT` + `MS-PL` | SYSVAD-based KMDF; requires Microsoft Partner Center/WHQL signing. |
+| `Virtual-Audio-Driver` | `VirtualDrivers/Virtual-Audio-Driver` | `MIT` + `MS-PL` | SYSVAD-based KMDF; requires WHQL signing. |
 | `WinUHid` | `cgutman/WinUHid` | `MIT` | UMDF 2.0 + Microsoft VHF virtual HID / DualSense. |
-| `ViGEmBus v1.22.0` (archived, pre-signed) | `nefarius/ViGEmBus` | `BSD-3-Clause` | Optional Day-1 external installer; observe Clause 3 non-endorsement. |
+| `ViGEmBus v1.22.0` (archived, pre-signed) | `nefarius/ViGEmBus` | `BSD-3-Clause` | Optional external installer; observe Clause 3 non-endorsement. |
 
-## Web, Android & Infrastructure (Planned)
+## Infrastructure (Self-Host Blueprint)
 
 | Component | Upstream | License | Notes |
 | :--- | :--- | :--- | :--- |
-| `@noble/curves`, `@noble/ciphers`, `@noble/hashes` | `paulmillr` | `MIT` | Cure53-audited JS ephemeral crypto |
-| `AndroidKeyStore`, Jetpack Compose, `androidx.biometric` | Google / AOSP | `Apache-2.0` | Hardware StrongBox/TEE P-256 identity |
-| `Tink` (`tink-android`, optional) | `tink-crypto/tink-java` | `Apache-2.0` | Envelope / AEAD crypto |
 | `caddy` (`caddy:2-alpine`) | `caddyserver/caddy` | `Apache-2.0` | Auto-TLS 1.3 reverse proxy |
-| `coturn` (optional TURN profile) | `coturn/coturn` | `BSD-3-Clause` | Self-hosted TURN relay |
-| `eturnal` (alt TURN option) | `processone/eturnal` | `Apache-2.0` | Self-hosted TURN relay |
-
-## Weak-Copyleft Isolation Boundary (Only If Adopted)
-
-- **`uniffi` (`mozilla/uniffi-rs`, `MPL-2.0`)** — If ever used instead of `jni` (`MIT OR Apache-2.0`), generated binding files must remain isolated in build-time output directories and MPL-2.0 source availability notices preserved.
-- **`libdatachannel` (`MPL-2.0`)** — Not selected (we selected `str0m`). If ever reconsidered, must pin `>= 0.18` with OpenSSL 3.x / MbedTLS (never GnuTLS).
+| `coturn` (optional `--profile turn`) | `coturn/coturn` | `BSD-3-Clause` | Optional emergency TURN relay |
 
 ## Explicitly Excluded (Strong Copyleft / Disqualified)
 

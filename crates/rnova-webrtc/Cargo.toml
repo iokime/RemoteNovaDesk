@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "rnova-webrtc"
+description = "Sans-I/O WebRTC (str0m + dimpl pure-Rust crypto) P2P transport, RFC 5389/8489 STUN client, dual-stack NAT diagnostics, and TURN REST helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rnova-proto.workspace = true
+rnova-crypto.workspace = true
+str0m.workspace = true
+str0m-rust-crypto.workspace = true
+if-addrs.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+base64.workspace = true
+rand.workspace = true
+serde.workspace = true

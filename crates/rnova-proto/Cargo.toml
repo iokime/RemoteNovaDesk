@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "rnova-proto"
+description = "Canonical CBOR wire protocol, presets, binary real-time input codec, and control messages for RemoteNovaDesk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+ciborium.workspace = true
+thiserror.workspace = true
+bitflags.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

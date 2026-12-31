@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "rnova-core"
+description = "Shared client session core (orchestrates rnova-proto, rnova-crypto, rnova-webrtc, presets, and optional JNI hooks for Android)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rnova-proto.workspace = true
+rnova-crypto.workspace = true
+rnova-webrtc.workspace = true
+rnova-encode.workspace = true
+rnova-audio.workspace = true
+rnova-input.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
