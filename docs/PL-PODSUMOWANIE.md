@@ -33,11 +33,24 @@ Ten dokument jest zwięzłym, kompletnym podsumowaniem po polsku wyników 5 niez
 
 ---
 
-## 3. Parowanie wielu własnych komputerów i odwoływanie dostępu
+## 3. Logowanie (Google / E-mail / SMS OTP), E2EE Vault i parowanie floty
 
-1. **Bootstrap (dodanie nowego PC):** Jednorazowy kod QR z protokołem **SPAKE2+ (RFC 9383)** nad niezaufanym VPS-em.
-2. **Skala floty (Owner Root Key + `COSE_Sign1` + CRL):** Zamiast parować każdy telefon z każdym PC osobno ($O(N \times M)$), wszystkie Twoje PC znają Twój publiczny `PK_root`. Nowe urządzenie dostaje krótki certyfikat CBOR/`COSE_Sign1` podpisany przez `SK_root`.
-3. **Ochrona przed cenzurą / rollbackiem CRL przez zhakowany VPS:** Host zapisuje `max_seen_crl_epoch` (odrzuca starsze listy), **każdy legalny klient „przypina” (staple) najnowszą `CRL_vN` w zaszyfrowanym handshaku Noise**, a krótkie TTL certyfikatów zamykają okno ataku nawet dla hosta całkowicie odciętego od aktualizacji.
+Pełna specyfikacja: [architecture/auth-and-features.md](architecture/auth-and-features.md) · [ADR 0006](adr/0006-two-plane-account-auth-and-e2ee-key-vault.md).
+
+1. **Rozdział dwóch płaszczyzn (Two-Plane Auth — zero utraty bezpieczeństwa!):**
+   - **Płaszczyzna A (opcjonalna `AUTH_MODE=accounts`, wbudowany SQLite WAL na VPS +10–15 MB RAM):** logowanie przez **Google OIDC + PKCE** (wymiana kodu przez serwer, zero sekretów w binariach), **kod e-mail OTP** (`lettre` SMTP, `HMAC-SHA256`, TTL 10 min, max 3 próby) oraz opcjonalny **webhook SMS OTP** (wyłącznie płaszczyzna A z jawnym ostrzeżeniem o ryzyku SIM-swap!). Daje **tylko** listę zaszyfrowanych urządzeń i nieprzezroczysty blob **E2EE Key Vault**.
+   - **Odszyfrowanie Vaultu po stronie klienta:** wymaga **Master Passphrase (`Argon2id` + `AES-256-GCM`)**, **WebAuthn PRF (Passkey/YubiKey)** albo zatwierdzenia **QR `SPAKE2+`** z już zaufanego urządzenia. Przeglądarka **nigdy** nie dostaje `SK_root`.
+   - **Płaszczyzna B (dostęp do PC):** bez zmian — sprzętowy `ECDSA P-256` + certyfikaty `COSE_Sign1` + monotoniczne `CRL` + Noise/DTLS.
+2. **Bootstrap (dodanie nowego PC):** Jednorazowy kod QR z protokołem **SPAKE2+ (RFC 9383)** nad niezaufanym VPS-em (dostępny również w trybie **`AUTH_MODE=none`**, bez kont i bez bazy!).
+3. **Skala floty (Owner Root Key + `COSE_Sign1` + CRL):** Zamiast parować każdy telefon z każdym PC osobno ($O(N \times M)$), wszystkie Twoje PC znają Twój publiczny `PK_root`. Nowe urządzenie dostaje krótki certyfikat CBOR/`COSE_Sign1` podpisany przez `SK_root`.
+4. **Ochrona przed cenzurą / rollbackiem CRL przez zhakowany VPS:** Host zapisuje `max_seen_crl_epoch` (odrzuca starsze listy), **każdy legalny klient „przypina” (staple) najnowszą `CRL_vN` w zaszyfrowanym handshaku Noise**, a krótkie TTL certyfikatów zamykają okno ataku nawet dla hosta całkowicie odciętego od aktualizacji.
+5. **Dodatkowe funkcje wdrożone clean-room (bez telemetrii, reklam i GPL):**
+   - **Wake-on-LAN (WOL)** przez inny działający PC w tym samym LAN (`CAP_POWER_WAKE`, MAC w zaszyfrowanych metadanych).
+   - **Port Mapping (TCP/UDP nad WebRTC DataChannel)** (`CAP_PORT_MAP` + allowlista; umożliwia też czyste tunelowanie osobno zainstalowanego `usbipd-win` na `TCP:3240` bez pakowania kodu GPL!).
+   - **Remote Assist** (jednorazowy kod/QR dla gościa, zgoda hosta `View Only` vs `Full Control`, pływający przycisk rozłączenia).
+   - **Izolowany `rnova-probe.exe`** (wykrywa możliwości GPU bez wywalania hosta) + otwarty plik **`quirks.toml`**.
+   - **Lokalny watchdog** w `rnova-broker.exe` (exponential backoff) + ręczny eksport zanonimizowanego ZIP-a diagnostycznego.
+   - **Podpisany auto-updater** (`stable`/`beta`, SHA-256 + podpis oderwany + Authenticode) i ulepszony **Privacy Screen** (ukrywanie okienka **IME** i kursora fizycznego).
 
 ---
 

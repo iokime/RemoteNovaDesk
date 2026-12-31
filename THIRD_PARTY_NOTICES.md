@@ -23,8 +23,11 @@ For the full compatibility audit and exclusion list, see [docs/licensing/LICENSE
 | `rtc-stun`, `rtc-turn`, `stun-rs` | `webrtc-rs`, `sajjkure` | `MIT OR Apache-2.0` | Modular STUN/TURN helpers |
 | `if-addrs`, `mdns-sd` | OSS crates | `MIT OR Apache-2.0` | LAN interface discovery & `.local` mDNS |
 | `axum`, `tokio`, `dashmap`, `tower_governor`, `mimalloc` | Tokio / OSS | `MIT` / `MIT OR Apache-2.0` | VPS signaling server |
+| `openidconnect`, `oauth2`, `reqwest`, `sqlx` | OSS | `MIT OR Apache-2.0` | Optional `AUTH_MODE=accounts` (Google OIDC + SQLite WAL + webhooks) |
+| `lettre` | `lettre/lettre` | `MIT` | Optional SMTP Email OTP delivery |
 | `windows` / `windows-sys` | `microsoft/windows-rs` | `MIT OR Apache-2.0` | Official Windows API projections |
 | `winit`, `wgpu`, `egui`, `tauri` | OSS | `MIT OR Apache-2.0` | Desktop client UI & rendering |
+| `xterm.js` | `xtermjs/xterm.js` | `MIT` | Optional remote terminal frontend (`ConPTY`) |
 | `jni` | `jni-rs/jni-rs` | `MIT OR Apache-2.0` | Android native bridge (preferred over MPL-2.0) |
 
 ## Video, Audio & Codec APIs (Planned — Hardware APIs + Royalty-Free Primary)

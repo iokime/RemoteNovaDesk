@@ -29,8 +29,23 @@ services:
       - BIND_STUN_V6=[::]:3478
       - MAX_CONNECTIONS=20000
       - TRUSTED_PROXY_CIDR=172.16.0.0/12
+      # Server mode: `none` (default, zero DB) or `accounts` (embedded SQLite WAL + E2EE Vault)
+      - AUTH_MODE=none
+      # Optional `AUTH_MODE=accounts` settings (uncomment and mount `rnova_data:/data` below):
+      # - DATABASE_URL=sqlite:///data/rnova.db?mode=rwc
+      # - OTP_HMAC_PEPPER=${OTP_HMAC_PEPPER}
+      # - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      # - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
+      # - SMTP_URL=${SMTP_URL}
+      # - SMTP_FROM=noreply@example.com
+      # Optional pluggable SMS OTP webhook (Plane A only — SIM-swap warning applies):
+      # - SMS_WEBHOOK_URL=${SMS_WEBHOOK_URL}
+      # - SMS_WEBHOOK_SECRET=${SMS_WEBHOOK_SECRET}
       # Optional emergency TURN shared secret (omit for strict P2P only):
       # - TURN_SECRET=${TURN_SECRET}
+    # Required only when AUTH_MODE=accounts:
+    # volumes:
+    #   - rnova_data:/data
     ports:
       - "3478:3478/udp"
     ulimits:
@@ -51,3 +66,4 @@ services:
 
 volumes:
   caddy_data: {}
+  # rnova_data: {}

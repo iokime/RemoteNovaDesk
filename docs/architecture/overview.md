@@ -32,8 +32,9 @@ RemoteNovaDesk is a zero-trust, peer-to-peer remote desktop built to serve **bot
                     │  caddy:2-alpine (TLS 1.3)│    │
                     │  rnova-signal (axum 0.8) │    │
                     │  + Embedded STUN :3478   │    │
-                    │  NO DB · NO keys · NO    │    │
-                    │  decrypted SDP or media  │    │
+                    │  AUTH_MODE=none (no DB)  │    │
+                    │  or accounts (SQLite WAL │    │
+                    │  + E2EE Vault only)      │    │
                     └───────────────┬──────────┘    │
                                     │ 1. WSS TLS 1.3│
                                     ▼               │
@@ -113,7 +114,7 @@ RemoteNovaDesk/
 │   ├── rnova-input/          # SendInput, AltGr filter, cursor sync, GamepadBackend trait
 │   └── rnova-core/           # Shared client session engine (Win + Android via jni)
 ├── apps/                     # (Phase 1+) Platform applications
-│   ├── host-windows/         # rnova-broker, rnova-net, rnova-desktop
+│   ├── host-windows/         # rnova-broker (watchdog), rnova-net, rnova-desktop, rnova-probe
 │   ├── client-desktop/       # winit + D3D11 Flip Model + egui (or Tauri v2 dashboard)
 │   ├── client-web/           # Lightweight TS PWA (WebRTC + optional WebCodecs/WebGPU)
 │   └── client-android/       # Kotlin + Jetpack Compose + SurfaceView + MediaCodec
@@ -135,6 +136,7 @@ RemoteNovaDesk/
 ## 5. Deep-Dive Specifications
 
 - [Security & Cryptography Threat Model](../security/threat-model.md)
+- [Authentication (Google / Email / SMS OTP), E2EE Vault & Productivity Features](auth-and-features.md)
 - [Video, Capture, Audio & Presets](video-audio-presets.md)
 - [P2P Networking & €4/mo VPS Blueprint](networking-vps.md)
 - [Clients, Input, Virtual Drivers & Signing](clients-input-signing.md)

@@ -20,6 +20,9 @@
 | `webrtc-rs` (`rtc` / `webrtc`) | `MIT OR Apache-2.0` | **SAFE** | Runner-up; individual crates (`rtc-stun`, `rtc-turn`) reused cleanly. |
 | `portmapper`, `crab_nat`, `igd-next` | `MIT OR Apache-2.0` / `MIT` | **SAFE** | Host UPnP / NAT-PMP / PCP port mapping. |
 | `axum`, `tokio`, `dashmap`, `tower_governor` | `MIT` / `MIT OR Apache-2.0` | **SAFE** | Signaling server stack. |
+| `openidconnect`, `oauth2`, `reqwest` | `MIT OR Apache-2.0` | **SAFE** | Optional Google OIDC + PKCE backend exchange & HTTP webhooks. |
+| `lettre` | `MIT` | **SAFE** | Optional SMTP Email OTP delivery. |
+| `sqlx` (embedded SQLite WAL) | `MIT OR Apache-2.0` | **SAFE** | Optional `AUTH_MODE=accounts` storage (E2EE vaults only). |
 | `snow` (`>= 0.10.2`) | `MIT OR Apache-2.0` | **SAFE** | Noise Protocol; `< 0.10.2` banned in `deny.toml` (`RUSTSEC-2026-0626`). |
 | `coturn` | `BSD-3-Clause` | **SAFE** | Optional self-hosted TURN server. |
 | `eturnal` | `Apache-2.0` | **SAFE** | Alternative self-hosted TURN server. |
@@ -59,6 +62,7 @@
 | Component | Exact License | Verdict | Compliance Notes |
 | :--- | :--- | :---: | :--- |
 | `Tauri v2`, `wgpu`, `winit`, `egui` | `MIT OR Apache-2.0` | **SAFE** | Native OS WebView / GPU rendering. |
+| `xterm.js` | `MIT` | **SAFE** | Optional Web/Desktop remote terminal frontend over `ConPTY`. |
 | `jni` (`jni-rs`) | `MIT OR Apache-2.0` | **SAFE** | Preferred Android Rust bridge. |
 | `UniFFI` (`mozilla/uniffi-rs`) | `MPL-2.0` | **CONDITIONAL** | File-level weak copyleft; isolate generated files if adopted via ADR. |
 | `Flutter` | `BSD-3-Clause` | **SAFE** | Compatible, though not selected (extra compositor latency at 120–144 Hz). |

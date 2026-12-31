@@ -154,6 +154,16 @@ Avoids X.509 ASN.1 parser vulnerabilities. Deterministic CBOR map (RFC 8949 §4.
 3. **Short Certificate TTLs:** Bounds compromise window even if a host is completely isolated from CRLs by a hostile VPS.
 4. **Optional `strict_crl_freshness` & Local Emergency Block:** High-security hosts can reject unattended access if `now > crl.next_update + grace_period`, plus local CLI/UI revocation.
 
+### 4.4 Two-Plane Account Authentication & Zero-Knowledge E2EE Key Vault
+
+When optional account login (`AUTH_MODE=accounts`) is enabled on the VPS — supporting **Google OIDC + PKCE**, **Email OTP** (SMTP/`lettre`), and opt-in **SMS OTP** webhook — it operates strictly on **Plane A (Discovery & Vault Fetch)**. Account login **never** grants access to a Windows Host by itself.
+
+- **Google OIDC Backend Exchange:** Because Google enforces `client_secret` even with PKCE, `rnova-signal` exchanges the authorization code server-side (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` env vars), keeping open-source client binaries secret-free.
+- **Email & SMS OTP Defenses:** CSPRNG 6–8 digit codes stored strictly as `HMAC-SHA256`, 10-min TTL, max 3 attempts, `tower_governor` rate limits, constant-time generic responses. **SIM-swap warning:** SMS OTP is opt-in and can only retrieve opaque ciphertext.
+- **Zero-Knowledge Key Vault Unlock:** Decrypting the cloud vault requires **Master Passphrase (`Argon2id` `m=64 MiB, t=3, p=1` + `AES-256-GCM`)**, **WebAuthn PRF Passkey/YubiKey**, OR **QR/SPAKE2+ approval from an already-trusted device**. `SK_root` is never unwrapped inside a browser.
+
+Full specification: [docs/architecture/auth-and-features.md](../architecture/auth-and-features.md) · [ADR 0006](../adr/0006-two-plane-account-auth-and-e2ee-key-vault.md).
+
 ---
 
 ## 5. Windows Host OS Security (3-Process Privilege Separation)
@@ -183,7 +193,7 @@ Avoids X.509 ASN.1 parser vulnerabilities. Deterministic CBOR map (RFC 8949 §4.
 - **Named Pipe Hardening:** `FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_REJECT_REMOTE_CLIENTS`, explicit SDDL DACL allowing only `SYSTEM` and spawned child SID, plus `GetNamedPipeClientProcessId` validation.
 - **Fail-Closed Auto-Lock on Disconnect:** On *any* disconnect, timeout, or `rnova-net.exe` crash (after configurable 0–10s grace period): instruct `rnova-desktop.exe` to call `LockWorkStation()` (Event ID 4800), falling back to `WTSDisconnectSession()` (Event ID 4779) if the worker is unresponsive.
 - **Privacy Screen (Curtain Mode):**
-  - *Tier 1 (no driver):* Fullscreen black overlay with `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` (`uiAccess="true"` for Z-order) + `Ctrl+Alt+Del` owner emergency kill-switch.
+  - *Tier 1 (no driver):* Fullscreen black overlay with `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` (`uiAccess="true"` for Z-order), explicit suppression of **Windows IME candidate popups** and local physical hardware cursor visibility (preventing typed text leaks), plus `Ctrl+Alt+Del` owner emergency kill-switch.
   - *Tier 2 (high assurance / headless):* Virtual Display Driver (IddCx) + disable physical monitor paths via CCD API, with Session 0 crash-failsafe restore.
 - **Tamper-Evident Local Audit Logging:** Broker logs auth successes/failures, pairing events, CRL epoch updates, Secure Desktop access, privacy toggles, disconnects, and auto-locks into Windows Event Log/ETW AND `%ProgramData%\RemoteNovaDesk\audit.jsonl` chained with `BLAKE3(prev_hash || canonical_entry)` + periodic TPM P-256 checkpoints.
 

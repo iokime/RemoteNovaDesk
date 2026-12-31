@@ -61,7 +61,9 @@
 
 Chosen over Go for tighter per-socket memory (**~4–8.5 KB** vs 8–15 KB), no GC pauses, ~10 MB static `musl` container image, and direct workspace sharing of `rnova-proto` + `rnova-crypto`.
 
-- **Zero Persistence / Zero Secrets:** Pure in-memory `DashMap<HostId, HostEntry>` where `HostId = base58(blake3(pubkey)[..16])`. No database, no Redis, no disk logs of IPs/SDPs.
+- **Dual Server Modes (`AUTH_MODE`):**
+  - **`AUTH_MODE=none` (Default — Zero Persistence / Zero Secrets):** Pure in-memory `DashMap<HostId, HostEntry>` where `HostId = base58(blake3(pubkey)[..16])`. No database, no Redis, no disk logs of IPs/SDPs.
+  - **`AUTH_MODE=accounts` (Opt-In — Embedded SQLite WAL):** Adds embedded **SQLite** via `sqlx` (`MIT OR Apache-2.0`, zero external DB container) storing strictly hashed OTP challenges, opaque session tokens, **E2EE Key Vault ciphertexts**, and **E2EE device directory metadata** (names/groups/WOL MACs). Supports **Google OIDC + PKCE** backend exchange (`openidconnect`/`oauth2`), **Email OTP** (`lettre` SMTP / HTTP webhook), and opt-in **SMS OTP** webhook. See [auth-and-features.md](auth-and-features.md).
 - **Protocol (`wss://signal.example.com/v1/ws`, TLS 1.3 via Caddy):**
   1. Server emits `Challenge { nonce: [u8; 32] }`.
   2. Host responds with `HostRegister { cert_or_pubkey, sig_p256(nonce || ts) }` (verifies ECDSA P-256 statelessly in µs).
@@ -84,9 +86,10 @@ Chosen over Go for tighter per-socket memory (**~4–8.5 KB** vs 8–15 KB), no 
 | Docker Daemon + containerd | 60–80 MB | < 1% |
 | `caddy:2-alpine` (TLS 1.3 reverse proxy) | 35–50 MB | 2–10% |
 | `rnova-signal` base + embedded STUN | 12–15 MB | 1–5% |
+| Optional SQLite WAL (`AUTH_MODE=accounts`) | +10–15 MB | < 1% |
 | **20,000 idle online Host WS connections** | 120–170 MB | 2–5% |
-| Kernel socket buffers + safety headroom | **550–660 MB free** | — |
-| **Total @ 20,000 Online Hosts** | **~340–445 MB / 1,024 MB** | **~10–25% of 1 vCPU** |
+| Kernel socket buffers + safety headroom | **535–650 MB free** | — |
+| **Total @ 20,000 Online Hosts** | **~340–460 MB / 1,024 MB** | **~10–25% of 1 vCPU** |
 
 - **Monthly Bandwidth:** 10,000 always-online hosts + 200,000 sessions/mo ≈ **~45 GB/mo** (<5% of a typical €4/mo VPS allowance).
 - See ready-to-inspect deployment files in [`server/deploy/`](../../server/deploy/README.md).
