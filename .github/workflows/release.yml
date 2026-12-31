@@ -12,23 +12,24 @@ permissions:
 
 jobs:
   build-windows:
-    name: Windows x86_64 (Installer + Portable ZIP)
+    name: Windows x86_64 (Standalone EXE + Installer + Portable ZIP)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release binaries
-        run: cargo build --release --locked -p rnova-host -p rnova-client -p rnova-signal
+        run: cargo build --release --locked -p rnova-client -p rnova-host -p rnova-signal
       - name: Install Inno Setup
         shell: pwsh
         run: |
-          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
-      - name: Build Inno Setup installer (.exe)
+      - name: Stage standalone executable and build Inno Setup installer (.exe)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist-release | Out-Null
+          Copy-Item target\release\RemoteNovaDesk.exe dist-release\RemoteNovaDesk-windows-x86_64.exe -Force
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           & $iscc packaging\windows\RemoteNovaDesk.iss
       - name: Build portable ZIP
@@ -36,7 +37,7 @@ jobs:
         run: |
           $stage = "dist-release\portable-win"
           New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item target\release\rnova-host.exe,target\release\rnova-client.exe,target\release\rnova-broker.exe,target\release\rnova-probe.exe,target\release\rnova-net.exe,target\release\rnova-desktop.exe,target\release\rnova-signal.exe $stage
+          Copy-Item target\release\RemoteNovaDesk.exe,target\release\rnova-broker.exe,target\release\rnova-probe.exe,target\release\rnova-net.exe,target\release\rnova-desktop.exe,target\release\rnova-signal.exe $stage
           Copy-Item LICENSE,NOTICE,THIRD_PARTY_NOTICES.md,packaging\windows\README-QUICKSTART.txt $stage
           Compress-Archive -Path "$stage\*" -DestinationPath "dist-release\RemoteNovaDesk-windows-x86_64.zip" -Force
           Remove-Item -Recurse -Force $stage
@@ -44,6 +45,7 @@ jobs:
         with:
           name: windows-release
           path: |
+            dist-release/RemoteNovaDesk-windows-x86_64.exe
             dist-release/RemoteNovaDesk-setup-windows-x86_64.exe
             dist-release/RemoteNovaDesk-windows-x86_64.zip
 
@@ -106,6 +108,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      - uses: taiki-e/install-action@cargo-ndk
       - name: Build native Android JNI library (best-effort arm64-v8a)
         id: ndk
         continue-on-error: true
@@ -114,7 +117,6 @@ jobs:
             NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* | sort -V | tail -n1)
             export ANDROID_NDK_HOME="$NDK_DIR"
             echo "Using NDK: $ANDROID_NDK_HOME"
-            cargo install cargo-ndk --locked || true
             cargo ndk -t arm64-v8a -o apps/client-android/app/src/main/jniLibs build --release -p rnova-core --no-default-features --features android-jni
           else
             echo "No NDK installed; packaging Compose APK shell"
@@ -151,6 +153,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            artifacts/RemoteNovaDesk-windows-x86_64.exe
             artifacts/RemoteNovaDesk-setup-windows-x86_64.exe
             artifacts/RemoteNovaDesk-windows-x86_64.zip
             artifacts/RemoteNovaDesk-signal-linux-x86_64.tar.gz

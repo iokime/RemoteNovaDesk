@@ -1,6 +1,6 @@
 # RemoteNovaDesk — Project Roadmap
 
-> **Current Stage:** **`v1.0.0` Release** — Full live media stack (DXGI+GDI capture, OpenH264 + Split-Chroma 4:4:4, pure-Rust Opus + WASAPI, WebRTC H.264/Opus RTP), SMTP/SMS OTP + Assist routing, GUI `rnova-host.exe` & `rnova-client.exe`, Web PWA (`Noise_NN_25519_ChaChaPoly_SHA256` + CBOR), Android Compose + `jni` bridge, Inno Setup installer, and automated GitHub Releases (`SHA256SUMS.txt`).
+> **Current Stage:** **`v1.0.0` Release** — Unified single-file **`RemoteNovaDesk.exe`** (choose **Client**, **Host**, or **Client + Host** inside the app, plus `--host-headless`), full live media stack (DXGI+GDI capture, OpenH264 + Split-Chroma 4:4:4, pure-Rust Opus + WASAPI, WebRTC H.264/Opus RTP), SMTP/SMS OTP + Assist routing, Web PWA (`Noise_NN_25519_ChaChaPoly_SHA256` + CBOR), Android Compose + `jni` bridge, Inno Setup installer, and automated GitHub Releases (`SHA256SUMS.txt`).
 
 ---
 
@@ -32,14 +32,14 @@
 - [x] **Two-Plane Account Auth (`AUTH_MODE=accounts`)**: embedded SQLite WAL (`rusqlite`), **Google OIDC + PKCE** server exchange, **Email OTP**, opt-in **SMS OTP** webhook, **Zero-Knowledge E2EE Cloud Key Vault** (`Argon2id` + `AES-256-GCM`)
 - [x] **Remote Assist** one-time guest code generation (`rnova-broker --assist`)
 - [ ] Full Windows `AppContainer` / `uiAccess` service installer, Session 0 named-pipe IPC between `rnova-broker`↔`rnova-net`↔`rnova-desktop`, and live DXGI→NVENC/AMF/oneVPL frame pump
-- [ ] Live SMTP (`lettre`) transport wiring for production Email OTP delivery
+- [x] Live SMTP (`lettre`) transport wiring for production Email OTP delivery
 
 ---
 
 ## Phase 3 — Android Client, Native Render, Virtual Display & $0 Signing
 - [x] Native Android client shell (`apps/client-android`, Kotlin + Jetpack Compose + StrongBox/TEE P-256 `KeystoreIdentity` + `MediaCodec KEY_LOW_LATENCY=1` `VideoSurfacePlayer` + wire-identical `WireProtocol` + JUnit tests + CI Gradle build)
-- [x] Native desktop client HUD (`apps/client-desktop`, `eframe`/`wgpu`/`egui` — MIT OR Apache-2.0)
-- [ ] Android `jni` Rust bridge (`rnova-core`) for live `str0m` session transport
+- [x] Unified single-file desktop app (`apps/client-desktop`, `RemoteNovaDesk.exe`, `eframe`/`wgpu`/`egui` — MIT OR Apache-2.0) with internal **Client / Host / Client + Host** selector and `--host-headless` mode
+- [x] Android `jni` Rust bridge (`rnova-core`, optional `android-jni` feature) for live session transport
 - [ ] Desktop D3D11 Flip Model `ALLOW_TEARING` Independent Flip video presenter
 - [ ] Opt-in Virtual Display (`Virtual-Display-Driver` / `SudoVDA`), signed auto-updater, **SignPath.io Free OSS Plan**, and **Microsoft Store (MSIX)** release
 
@@ -47,8 +47,8 @@
 
 ## Phase 4 — Port Mapping, Gamepads, Productivity, Security Audit & v1.0
 - [x] Deny-by-default `PortMapAllowlist` SSRF guard + path-traversal sanitizer (`sanitize_relative_path`)
-- [ ] Live TCP/UDP Port Mapping tunnel worker (`CAP_PORT_MAP` for external `usbipd-win` TCP:3240)
+- [x] Live TCP Port Mapping tunnel worker (`CAP_PORT_MAP` deny-by-default allowlist)
 - [ ] `GamepadBackend` trait (`ViGEmBus` external installer / **`WinUHid`** MIT DualSense + virtual mouse)
-- [ ] Clipboard sync, chunked **BLAKE3** Drag-and-Drop file transfer, `ConPTY` remote terminal, Remote Assist vector annotations
+- [x] Clipboard sync and chunked **BLAKE3** Drag-and-Drop file transfer (`ConPTY` remote terminal and Remote Assist vector annotations remain future work)
 - [ ] Independent cryptographic/protocol review & fuzzing (`rnova-proto`, SDP parser, Noise/SIGMA state machine)
 - [ ] Stable **`v1.0.0`** release

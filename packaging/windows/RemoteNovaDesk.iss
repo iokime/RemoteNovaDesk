@@ -25,7 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-UninstallDisplayIcon={app}\rnova-client.exe
+UninstallDisplayIcon={app}\RemoteNovaDesk.exe
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -34,8 +34,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create Desktop shortcuts"; GroupDescription: "Additional icons:"
 
 [Files]
-Source: "..\..\target\release\rnova-host.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\target\release\rnova-client.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\release\RemoteNovaDesk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\rnova-broker.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\rnova-probe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\rnova-net.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -47,11 +46,9 @@ Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README-QUICKSTART.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
 
 [Icons]
-Name: "{group}\RemoteNovaDesk Client"; Filename: "{app}\rnova-client.exe"
-Name: "{group}\RemoteNovaDesk Host"; Filename: "{app}\rnova-host.exe"
+Name: "{group}\RemoteNovaDesk"; Filename: "{app}\RemoteNovaDesk.exe"
 Name: "{group}\Hardware Probe (rnova-probe)"; Filename: "{cmd}"; Parameters: "/k ""{app}\rnova-probe.exe"""
-Name: "{autodesktop}\RemoteNovaDesk Client"; Filename: "{app}\rnova-client.exe"; Tasks: desktopicon
-Name: "{autodesktop}\RemoteNovaDesk Host"; Filename: "{app}\rnova-host.exe"; Tasks: desktopicon
+Name: "{autodesktop}\RemoteNovaDesk"; Filename: "{app}\RemoteNovaDesk.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\rnova-client.exe"; Description: "Launch RemoteNovaDesk Client"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\RemoteNovaDesk.exe"; Description: "Launch RemoteNovaDesk"; Flags: nowait postinstall skipifsilent

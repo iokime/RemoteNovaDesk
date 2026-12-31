@@ -14,7 +14,8 @@ Grab ready-to-run artifacts from **[GitHub Releases](https://github.com/iokime/R
 
 | Platform | File | Description |
 | :--- | :--- | :--- |
-| **Windows Installer** | `RemoteNovaDesk-setup-windows-x86_64.exe` | Inno Setup installer (`rnova-host.exe`, `rnova-client.exe`, `rnova-broker.exe`, `rnova-probe.exe`, `rnova-net.exe`, `rnova-desktop.exe`, `rnova-signal.exe`) |
+| **Windows Standalone (All-in-One)** | `RemoteNovaDesk-windows-x86_64.exe` | Single file — launch and choose **Client**, **Host**, or **Client + Host** inside the app (also supports `--mode client\|host\|both` and `--host-headless`) |
+| **Windows Installer** | `RemoteNovaDesk-setup-windows-x86_64.exe` | Inno Setup installer (`RemoteNovaDesk.exe` + CLI tools: `rnova-broker.exe`, `rnova-probe.exe`, `rnova-net.exe`, `rnova-desktop.exe`, `rnova-signal.exe`) |
 | **Windows Portable** | `RemoteNovaDesk-windows-x86_64.zip` | No-install portable bundle + quickstart guide |
 | **VPS Signaling (Linux)** | `RemoteNovaDesk-signal-linux-x86_64.tar.gz` | Standalone `rnova-signal` binary + Docker Compose / Caddy / coturn configs |
 | **Web PWA** | `RemoteNovaDesk-web-pwa.zip` | Static Web PWA bundle (deploy on an independent static host, never on the VPS) |
@@ -40,8 +41,8 @@ RemoteNovaDesk/
 │   └── deploy/             # €4/mo VPS Docker Compose + Caddy + optional coturn profile
 ├── packaging/windows/      # Inno Setup 6 installer script (RemoteNovaDesk.iss) + Quickstart
 └── apps/
-    ├── host-windows/       # rnova-host.exe (GUI + --headless), rnova-probe, rnova-broker, rnova-net, rnova-desktop
-    ├── client-desktop/     # Native desktop viewer (eframe/wgpu/egui — live H.264/Opus/Input/Drag-Drop/Vault/Tunnel/WOL)
+    ├── host-windows/       # Modular CLI/service tools: rnova-probe, rnova-broker, rnova-net, rnova-desktop
+    ├── client-desktop/     # Unified RemoteNovaDesk.exe GUI + --host-headless (choose Client, Host, or Client + Host inside the app)
     ├── client-web/         # Independently hosted TypeScript Web PWA (Noise+SIGMA, CBOR, WebCrypto, WebAuthn PRF)
     └── client-android/     # Kotlin + Jetpack Compose + JNI rnova-core + StrongBox/TEE + MediaCodec SurfaceView
 ```
@@ -100,10 +101,14 @@ BIND_HTTP=0.0.0.0:8080 BIND_STUN_V4=0.0.0.0:3478 cargo run -p rnova-signal
 AUTH_MODE=accounts DATABASE_URL=sqlite:///data/rnova.db?mode=rwc cargo run -p rnova-signal
 ```
 
-### 4. Native Desktop Client
+### 4. Unified Desktop App (Client / Host / Client + Host)
 
 ```bash
-cargo run -p rnova-client
+cargo run -p rnova-client --bin RemoteNovaDesk
+# Or start directly in a specific mode:
+cargo run -p rnova-client --bin RemoteNovaDesk -- --mode host
+cargo run -p rnova-client --bin RemoteNovaDesk -- --mode both
+cargo run -p rnova-client --bin RemoteNovaDesk -- --host-headless --direct-port 48200
 ```
 
 ### 5. Web PWA (`apps/client-web`)
