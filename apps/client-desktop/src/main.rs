@@ -299,9 +299,7 @@ impl RemoteNovaDeskApp {
             })
             .collect();
 
-        let probe_cap = DesktopCapturer::new();
-        let host_monitors = probe_cap.list_monitors();
-        drop(probe_cap);
+        let host_monitors = DesktopCapturer::new().list_monitors();
 
         let adapters = enumerate_dxgi_adapters().unwrap_or_default();
         let enc = probe_hardware_encoders();
