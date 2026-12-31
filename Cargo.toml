@@ -74,6 +74,8 @@ getrandom = "0.3"
 zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.6"
 
+winresource = "0.1"
+
 # Internal crates
 rnova-proto = { path = "crates/rnova-proto", version = "1.0.0" }
 rnova-crypto = { path = "crates/rnova-crypto", version = "1.0.0" }
@@ -83,3 +85,11 @@ rnova-encode = { path = "crates/rnova-encode", version = "1.0.0" }
 rnova-audio = { path = "crates/rnova-audio", version = "1.0.0" }
 rnova-input = { path = "crates/rnova-input", version = "1.0.0" }
 rnova-core = { path = "crates/rnova-core", version = "1.0.0" }
+
+# Clean, AV-friendly release profile (no UPX/packers/obfuscation)
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = false
+panic = "unwind"

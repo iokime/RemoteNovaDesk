@@ -56,4 +56,9 @@ For full details, read [docs/security/threat-model.md](docs/security/threat-mode
 
 ## Supported Versions
 
-During Phase 0 (Architecture & RFC Phase), security reviews apply to the `main` branch. Formal release support windows will be published at `v0.1.0` (Phase 1 MVP).
+Security reviews and fixes apply to the `main` branch and the current **`v1.0.x`** release line.
+
+## Related Policies
+
+- **Code Signing Policy:** [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) (SignPath Foundation OSS signing, SLSA Build Provenance, and verification commands).
+- **Privacy Policy:** [PRIVACY.md](PRIVACY.md) (zero telemetry, zero ads, user-initiated connections only).

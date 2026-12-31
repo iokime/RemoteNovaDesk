@@ -21,6 +21,17 @@ Grab ready-to-run artifacts from **[GitHub Releases](https://github.com/iokime/R
 | **Web PWA** | `RemoteNovaDesk-web-pwa.zip` | Static Web PWA bundle (deploy on an independent static host, never on the VPS) |
 | **Android APK** | `RemoteNovaDesk-android-arm64.apk` | Compose + StrongBox/TEE + `MediaCodec KEY_LOW_LATENCY=1` + JNI `rnova-core` |
 
+### Code Signing & Verification
+
+> Official tagged Windows releases signed through SignPath carry the notice: **Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).** See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [PRIVACY.md](PRIVACY.md).
+
+Verify any downloaded release artifact against its GitHub SLSA Build Provenance attestation and `SHA256SUMS.txt`:
+
+```bash
+gh attestation verify RemoteNovaDesk-windows-x86_64.exe --repo iokime/RemoteNovaDesk
+sha256sum -c SHA256SUMS.txt
+```
+
 ---
 
 ## Repository Structure (`v1.0.0`)
@@ -162,6 +173,8 @@ gradle testDebugUnitTest assembleDebug
 ## Governance, Security & Contributing
 
 - **Security Vulnerabilities:** [SECURITY.md](SECURITY.md)
+- **Code Signing Policy:** [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+- **Privacy Policy:** [PRIVACY.md](PRIVACY.md)
 - **Clean-Room Rules:** [CLEAN_ROOM.md](CLEAN_ROOM.md)
 - **Contributing & DCO (`git commit -s`):** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

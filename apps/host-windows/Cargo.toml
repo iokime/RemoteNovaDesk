@@ -43,3 +43,6 @@ tokio-tungstenite.workspace = true
 str0m.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

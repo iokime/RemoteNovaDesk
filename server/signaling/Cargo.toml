@@ -42,3 +42,6 @@ lettre.workspace = true
 tokio-tungstenite.workspace = true
 str0m.workspace = true
 tempfile = "3.19"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

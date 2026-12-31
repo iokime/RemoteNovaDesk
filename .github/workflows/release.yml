@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-windows:
@@ -19,6 +21,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release binaries
         run: cargo build --release --locked -p rnova-client -p rnova-host -p rnova-signal
+      - name: Stage unsigned Windows executables for optional SignPath signing
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-release\unsigned-bin | Out-Null
+          Copy-Item target\release\RemoteNovaDesk.exe,target\release\rnova-broker.exe,target\release\rnova-probe.exe,target\release\rnova-net.exe,target\release\rnova-desktop.exe,target\release\rnova-signal.exe dist-release\unsigned-bin
+      - name: Upload unsigned Windows executables (SignPath)
+        id: upload-unsigned-bin
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-bin
+          path: dist-release/unsigned-bin
+          retention-days: 1
+      - name: Sign Windows executables with SignPath.io
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-bin.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-release/signed-bin
+      - name: Replace release binaries with signed executables
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        shell: pwsh
+        run: |
+          Get-ChildItem dist-release\signed-bin -Filter *.exe -Recurse | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path target\release $_.Name) -Force
+          }
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -32,6 +66,33 @@ jobs:
           Copy-Item target\release\RemoteNovaDesk.exe dist-release\RemoteNovaDesk-windows-x86_64.exe -Force
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           & $iscc packaging\windows\RemoteNovaDesk.iss
+      - name: Upload unsigned installer (SignPath)
+        id: upload-unsigned-installer
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-installer
+          path: dist-release/RemoteNovaDesk-setup-windows-x86_64.exe
+          retention-days: 1
+      - name: Sign Windows installer with SignPath.io
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-release/signed-installer
+      - name: Replace installer with signed executable
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' }}
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem dist-release\signed-installer -Filter *.exe -Recurse | Select-Object -First 1
+          if ($signed) {
+            Copy-Item $signed.FullName dist-release\RemoteNovaDesk-setup-windows-x86_64.exe -Force
+          }
       - name: Build portable ZIP
         shell: pwsh
         run: |
@@ -152,6 +213,16 @@ jobs:
           cd artifacts
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            artifacts/RemoteNovaDesk-windows-x86_64.exe
+            artifacts/RemoteNovaDesk-setup-windows-x86_64.exe
+            artifacts/RemoteNovaDesk-windows-x86_64.zip
+            artifacts/RemoteNovaDesk-signal-linux-x86_64.tar.gz
+            artifacts/RemoteNovaDesk-web-pwa.zip
+            artifacts/RemoteNovaDesk-android-arm64.apk
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

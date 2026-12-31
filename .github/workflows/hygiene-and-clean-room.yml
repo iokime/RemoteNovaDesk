@@ -26,6 +26,8 @@ jobs:
             "NOTICE"
             "README.md"
             "SECURITY.md"
+            "CODE_SIGNING_POLICY.md"
+            "PRIVACY.md"
             "CLEAN_ROOM.md"
             "CONTRIBUTING.md"
             "CODE_OF_CONDUCT.md"

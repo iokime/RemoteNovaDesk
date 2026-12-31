@@ -25,7 +25,18 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+SetupIconFile=RemoteNovaDesk.ico
 UninstallDisplayIcon={app}\RemoteNovaDesk.exe
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription=RemoteNovaDesk Setup
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoCopyright=Copyright (c) RemoteNovaDesk Contributors (Apache-2.0)
+#ifdef SignToolCommand
+SignTool=rnovasign $f
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
