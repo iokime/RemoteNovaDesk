@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * RemoteNovaDesk Web PWA (hosted on an independent immutable static origin — NEVER on the VPS!).
+ * Updates status text in place so live `<video>` playback is never torn down during re-renders.
  */
 
-import { generateEphemeralP256Identity, supportsWebAuthnPrf } from "../crypto/keystore";
+import {
+  type DeviceIdentity,
+  generateEphemeralP256Identity,
+  supportsWebAuthnPrf,
+} from "../crypto/keystore";
 import { PRESETS, type PresetId } from "../crypto/protocol";
-import { requestGamingKeyboardLock, requestRawPointerLock } from "../input/inputManager";
+import {
+  attachInputHandlers,
+  domCodeToWindowsScancode,
+  requestGamingKeyboardLock,
+  requestRawPointerLock,
+} from "../input/inputManager";
 import {
   WebRtcSessionClient,
   buildGoogleStartUrl,
@@ -20,22 +30,41 @@ let activePreset: PresetId = "o1_office_crisp";
 let maxMbps = 25;
 let maxFps = 60;
 let relayUrlValue = "wss://signal.example.com/v1/ws";
+let hostIdValue = "";
+let stunUrlValue = "stun:stun.cloudflare.com:3478";
 let statusText = "Ephemeral Kiosk Mode — keys stay in RAM";
 let prfSupported = false;
+let deviceIdentity: DeviceIdentity | null = null;
+let statusBadgeEl: HTMLElement | null = null;
+let videoEl: HTMLVideoElement | null = null;
+let detachInput: (() => void) | null = null;
+
+function setStatus(s: string) {
+  statusText = s;
+  if (statusBadgeEl) statusBadgeEl.textContent = s;
+}
+
 const sessionClient = new WebRtcSessionClient({
-  onStatus: (s) => {
-    statusText = s;
-    render();
+  onStatus: (s) => setStatus(s),
+  onTrack: (stream) => {
+    if (videoEl) {
+      videoEl.srcObject = stream;
+      void videoEl.play().catch(() => undefined);
+    }
+  },
+  onConfirmed: () => {
+    sessionClient.sendPresetSwitch(activePreset);
+    sessionClient.sendStreamOverride(maxMbps * 1000, maxFps);
   },
 });
 
 async function init() {
   prfSupported = await supportsWebAuthnPrf();
   render();
-  // Verify WebCrypto non-extractable key generation works immediately
-  const id = await generateEphemeralP256Identity();
-  statusText = `Ephemeral P-256 ready (${id.pubkeySec1.length}B SEC1 · WebAuthn PRF: ${prfSupported ? "yes" : "no"})`;
-  render();
+  deviceIdentity = await generateEphemeralP256Identity();
+  setStatus(
+    `Ephemeral P-256 ready (${deviceIdentity.pubkeySec1.length}B SEC1 · WebAuthn PRF: ${prfSupported ? "yes" : "no"})`,
+  );
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -49,9 +78,16 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function sendCombo(codes: Array<[number, boolean]>) {
+  for (const [c, ext] of codes) sessionClient.sendKeyScancode(c, ext, true);
+  for (const [c, ext] of [...codes].reverse()) sessionClient.sendKeyScancode(c, ext, false);
+}
+
 function render() {
   const root = document.getElementById("app");
   if (!root) return;
+  detachInput?.();
+  detachInput = null;
   root.replaceChildren();
 
   const layout = el("div", { class: "layout" });
@@ -60,8 +96,8 @@ function render() {
   const header = el("header");
   const brand = el("div", { class: "brand" }, "RemoteNovaDesk");
   brand.appendChild(el("span", { class: "badge ok" }, "Apache-2.0 · Zero-Trust P2P"));
-  const badge = el("span", { class: "badge ok" }, statusText);
-  header.append(brand, badge);
+  statusBadgeEl = el("span", { class: "badge ok" }, statusText);
+  header.append(brand, statusBadgeEl);
   layout.appendChild(header);
 
   // Sidebar
@@ -90,33 +126,51 @@ function render() {
     relay.addEventListener("change", () => {
       relayUrlValue = relay.value.trim() || relayUrlValue;
     });
-    const code = el("input", { placeholder: "Host ID or Assist Code (XXXX-XXXX)" });
+    const code = el("input", { placeholder: "Host ID or Assist Code (XXXX-XXXX)", value: hostIdValue });
+    code.addEventListener("change", () => {
+      hostIdValue = code.value.trim();
+    });
+    const stun = el("input", { placeholder: "stun:stun.cloudflare.com:3478", value: stunUrlValue });
+    stun.addEventListener("change", () => {
+      stunUrlValue = stun.value.trim() || stunUrlValue;
+    });
     const connectBtn = el("button", { class: "primary" }, "Connect P2P");
     connectBtn.addEventListener("click", async () => {
       const targetRelay = relay.value.trim();
-      relayUrlValue = targetRelay;
       const targetHost = code.value.trim();
+      relayUrlValue = targetRelay;
+      hostIdValue = targetHost;
       if (!targetHost) {
-        statusText = "Enter a Host ID or Remote Assist code first";
-        render();
+        setStatus("Enter a Host ID or Remote Assist code first");
         return;
       }
+      if (!deviceIdentity) deviceIdentity = await generateEphemeralP256Identity();
       try {
         const info = await fetchServerInfo(targetRelay);
-        statusText = `Server v${info.version} (${info.auth_mode}) — connecting…`;
-        render();
+        setStatus(`Server v${info.version} (${info.auth_mode}) — negotiating Noise+SIGMA…`);
       } catch {
-        // Proceed straight to WebSocket attempt even if CORS/health probe is unavailable
+        setStatus("Connecting via WebSocket…");
       }
       const sessId = `web-${Date.now().toString(36)}`;
-      sessionClient.connectSignaling(targetRelay, targetHost, sessId);
+      const iceServers: RTCIceServer[] = stunUrlValue ? [{ urls: stunUrlValue }] : [];
+      await sessionClient.connectP2P(targetRelay, targetHost, sessId, deviceIdentity, iceServers);
+    });
+    const disconnectBtn = el("button", {}, "Disconnect");
+    disconnectBtn.addEventListener("click", () => {
+      sessionClient.sendKeyReleaseAll();
+      sessionClient.close();
+      if (videoEl) videoEl.srcObject = null;
+      setStatus("Disconnected");
     });
     aside.append(
-      el("label", {}, "Signaling VPS (WSS)"),
+      el("label", {}, "Signaling VPS / Direct Host WS"),
       relay,
       el("label", {}, "Host / Remote Assist Code"),
       code,
+      el("label", {}, "STUN Server"),
+      stun,
       connectBtn,
+      disconnectBtn,
       el("p", { class: "note" }, "Browser keys are short-TTL & never hold the Owner Root Key."),
     );
   } else if (activeAuth === "google") {
@@ -125,11 +179,10 @@ function render() {
     btn.addEventListener("click", () => {
       try {
         const startUrl = buildGoogleStartUrl(relayUrlValue, "pkce-challenge", "rnd-state");
-        statusText = `Google OIDC redirect ready: ${new URL(startUrl).origin}`;
+        setStatus(`Google OIDC redirect ready: ${new URL(startUrl).origin}`);
       } catch {
-        statusText = "Invalid signaling relay URL";
+        setStatus("Invalid signaling relay URL");
       }
-      render();
     });
     aside.append(pass, btn, el("p", { class: "note" }, "Separate static origin enforces strict CSP."));
   } else if (activeAuth === "email") {
@@ -138,17 +191,15 @@ function render() {
     const btn = el("button", { class: "primary" }, "Send Email OTP");
     btn.addEventListener("click", async () => {
       if (!email.value.trim()) {
-        statusText = "Enter an email address";
-        render();
+        setStatus("Enter an email address");
         return;
       }
       try {
         const resp = await requestOtp(relayUrlValue, "email", email.value.trim());
-        statusText = `OTP requested (challenge ${resp.challenge_id.slice(0, 8)}…)`;
+        setStatus(`OTP requested (challenge ${resp.challenge_id.slice(0, 8)}…)`);
       } catch {
-        statusText = "OTP endpoint unavailable (is AUTH_MODE=accounts enabled?)";
+        setStatus("OTP endpoint unavailable (is AUTH_MODE=accounts enabled?)");
       }
-      render();
     });
     aside.append(email, pass, btn);
   } else {
@@ -157,17 +208,15 @@ function render() {
     const btn = el("button", { class: "primary" }, "Send SMS OTP");
     btn.addEventListener("click", async () => {
       if (!phone.value.trim()) {
-        statusText = "Enter a phone number";
-        render();
+        setStatus("Enter a phone number");
         return;
       }
       try {
         const resp = await requestOtp(relayUrlValue, "sms", phone.value.trim());
-        statusText = `SMS OTP requested (Plane A only · ${resp.challenge_id.slice(0, 8)}…)`;
+        setStatus(`SMS OTP requested (Plane A only · ${resp.challenge_id.slice(0, 8)}…)`);
       } catch {
-        statusText = "SMS OTP webhook not configured on this signaling server";
+        setStatus("SMS OTP webhook not configured on this signaling server");
       }
-      render();
     });
     aside.append(
       el("p", { class: "sim-warn" }, "⚠ SMS is vulnerable to SIM-swap; Email + Passkey recommended."),
@@ -192,7 +241,8 @@ function render() {
       maxMbps = found.maxMbps;
       maxFps = found.maxFps;
     }
-    render();
+    sessionClient.sendPresetSwitch(activePreset);
+    setStatus(`Preset → ${activePreset}`);
   });
   aside.appendChild(presetSelect);
 
@@ -200,13 +250,15 @@ function render() {
   const mbpsRange = el("input", { type: "range", min: "1", max: "150", value: String(maxMbps) });
   mbpsRange.addEventListener("input", () => {
     maxMbps = Number(mbpsRange.value);
-    mbpsLabel.firstChild!.textContent = `Max Bitrate: ${maxMbps} Mbps`;
+    mbpsLabel.textContent = `Max Bitrate: ${maxMbps} Mbps`;
+    sessionClient.sendStreamOverride(maxMbps * 1000, maxFps);
   });
   const fpsLabel = el("label", {}, `Max FPS: ${maxFps}`);
   const fpsRange = el("input", { type: "range", min: "10", max: "240", value: String(maxFps) });
   fpsRange.addEventListener("input", () => {
     maxFps = Number(fpsRange.value);
-    fpsLabel.firstChild!.textContent = `Max FPS: ${maxFps}`;
+    fpsLabel.textContent = `Max FPS: ${maxFps}`;
+    sessionClient.sendStreamOverride(maxMbps * 1000, maxFps);
   });
   aside.append(mbpsLabel, mbpsRange, fpsLabel, fpsRange);
 
@@ -215,8 +267,20 @@ function render() {
   // Main viewport + soft keys
   const main = el("main");
   const viewport = el("div", { class: "viewport" });
-  const video = el("video", { autoplay: "", playsinline: "", muted: "" });
-  viewport.appendChild(video);
+  videoEl = el("video", { autoplay: "", playsinline: "", muted: "" });
+  viewport.appendChild(videoEl);
+
+  detachInput = attachInputHandlers(
+    viewport,
+    {
+      sendRealtime: (b) => sessionClient.sendInputBytes(b),
+      sendKeyCode: (domCode, down) => {
+        const sc = domCodeToWindowsScancode(domCode);
+        if (sc) sessionClient.sendKeyScancode(sc.code, sc.extended, down);
+      },
+    },
+    () => document.pointerLockElement === viewport,
+  );
 
   const softkeys = el("div", { class: "softkeys" });
   const ptrBtn = el("button", {}, "FPS Pointer Lock");
@@ -225,17 +289,27 @@ function render() {
   kbBtn.addEventListener("click", async () => {
     await viewport.requestFullscreen().catch(() => undefined);
     const locked = await requestGamingKeyboardLock();
-    statusText = locked ? "Keyboard Lock active (Alt+Tab/Esc captured)" : "Keyboard Lock unsupported in this browser";
-    render();
+    setStatus(locked ? "Keyboard Lock active (Alt+Tab/Esc captured)" : "Keyboard Lock unsupported in this browser");
   });
-  softkeys.append(
-    ptrBtn,
-    kbBtn,
-    el("button", {}, "Alt+Tab"),
-    el("button", {}, "Win"),
-    el("button", {}, "Ctrl+Alt+Del"),
-    el("button", {}, "Clipboard"),
-  );
+  const altTabBtn = el("button", {}, "Alt+Tab");
+  altTabBtn.addEventListener("click", () => sendCombo([[0x38, false], [0x0f, false]]));
+  const winBtn = el("button", {}, "Win");
+  winBtn.addEventListener("click", () => sendCombo([[0x5b, true]]));
+  const keyframeBtn = el("button", {}, "Keyframe");
+  keyframeBtn.addEventListener("click", () => sessionClient.requestKeyframe());
+  const clipBtn = el("button", {}, "Send Clipboard");
+  clipBtn.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        sessionClient.sendClipboard(text);
+        setStatus("Sent clipboard text to host");
+      }
+    } catch {
+      setStatus("Clipboard permission denied by browser");
+    }
+  });
+  softkeys.append(ptrBtn, kbBtn, altTabBtn, winBtn, keyframeBtn, clipBtn);
   main.append(viewport, softkeys);
   layout.appendChild(main);
 

@@ -4,12 +4,14 @@
 //! RTP media streaming, Trickle ICE, and RFC 5389/8489 STUN helpers.
 
 pub mod nat;
+pub mod turn;
 
 pub use nat::{
     decode_stun_binding_request, decode_stun_binding_response, detect_nat_type,
     encode_stun_binding_request, encode_stun_binding_response, gather_local_ips,
     mint_turn_rest_credentials, stun_probe, NatType, NetError, TurnRestCredentials,
 };
+pub use turn::{encode_data_indication, encode_send_indication, TurnAllocation, TurnConfig};
 
 use rnova_crypto::validate_and_pin_sdp;
 use rnova_proto::{parse_dtls_fingerprint, DtlsRole};
@@ -79,6 +81,17 @@ impl WebRtcPeer {
     ) -> Result<(), NetError> {
         let cand = Candidate::server_reflexive(srflx_addr, base_addr, "udp")
             .map_err(|e| NetError::WebRtc(format!("invalid srflx candidate: {e}")))?;
+        self.rtc.add_local_candidate(cand);
+        Ok(())
+    }
+
+    pub fn add_relayed_candidate(
+        &mut self,
+        relayed_addr: SocketAddr,
+        base_addr: SocketAddr,
+    ) -> Result<(), NetError> {
+        let cand = Candidate::relayed(relayed_addr, base_addr, "udp")
+            .map_err(|e| NetError::WebRtc(format!("invalid relayed candidate: {e}")))?;
         self.rtc.add_local_candidate(cand);
         Ok(())
     }

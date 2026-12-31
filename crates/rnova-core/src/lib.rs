@@ -9,8 +9,9 @@ pub mod session;
 
 pub use account::{AccountClient, AuthSession, FleetDeviceEntry, OtpChallenge, ServerInfo};
 pub use session::{
-    spawn_client_engine, spawn_host_engine, ClientCommand, HostEngineConfig, LiveQosSnapshot,
-    RunningClientHandle, RunningHostHandle, SharedVideoFrame,
+    spawn_client_engine, spawn_client_engine_with_config, spawn_host_engine, ClientCommand,
+    ClientEngineConfig, HostEngineConfig, LiveQosSnapshot, RunningClientHandle, RunningHostHandle,
+    SharedNalQueue, SharedVideoFrame,
 };
 
 use rnova_audio::opus_sdp_fmtp;
@@ -163,6 +164,7 @@ mod tests {
                 audit_log_path: Some(audit_path.clone()),
                 use_synthetic_capture: true,
                 enable_audio: false,
+                ..Default::default()
             },
             signer,
         );

@@ -2,7 +2,7 @@
 ; Inno Setup 6 installer script for RemoteNovaDesk Windows x86_64
 
 #define MyAppName "RemoteNovaDesk"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "RemoteNovaDesk Contributors (Apache-2.0)"
 #define MyAppURL "https://github.com/iokime/RemoteNovaDesk"
 
@@ -43,6 +43,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create Desktop shortcuts"; GroupDescription: "Additional icons:"
+Name: "hostservice"; Description: "Register RemoteNovaDesk Host as Windows background service (requires Admin)"; GroupDescription: "Background hosting (optional):"; Flags: unchecked
 
 [Files]
 Source: "..\..\target\release\RemoteNovaDesk.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -62,4 +63,8 @@ Name: "{group}\Hardware Probe (rnova-probe)"; Filename: "{cmd}"; Parameters: "/k
 Name: "{autodesktop}\RemoteNovaDesk"; Filename: "{app}\RemoteNovaDesk.exe"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\rnova-broker.exe"; Parameters: "--install-service --direct-port 48200"; StatusMsg: "Registering RemoteNovaDesk Host background service..."; Flags: runhidden waituntilterminated; Tasks: hostservice
 Filename: "{app}\RemoteNovaDesk.exe"; Description: "Launch RemoteNovaDesk"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\rnova-broker.exe"; Parameters: "--uninstall-service"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveRnovaService"

@@ -34,9 +34,9 @@ use rnova_proto::{
     DtlsRole, FileTransferMsg, KeyEvent, PortMapMsg, PowerAction, PresetId, RealtimeInput,
     RemoteAssistConsentMode, SignalingMsg, StreamOverride,
 };
-use rnova_webrtc::WebRtcPeer;
-use std::collections::HashMap;
-use std::net::UdpSocket;
+use rnova_webrtc::{stun_probe, TurnAllocation, TurnConfig, WebRtcPeer};
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,8 +63,110 @@ async fn send_sig(
     Ok(())
 }
 
+fn parse_relay_stun_addr(ws_url: &str) -> Option<String> {
+    let without_scheme = ws_url
+        .strip_prefix("wss://")
+        .or_else(|| ws_url.strip_prefix("ws://"))?;
+    let host_port = without_scheme.split('/').next()?;
+    if host_port.is_empty() {
+        return None;
+    }
+    let host = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        &host_port[..=end]
+    } else {
+        host_port.split(':').next()?
+    };
+    if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "[::1]" {
+        return None;
+    }
+    Some(format!("{host}:3478"))
+}
+
+fn gather_nat_candidates(
+    sock: &UdpSocket,
+    peer: &mut WebRtcPeer,
+    ws_url: &str,
+    stun_servers: &[String],
+    turn_cfg: Option<&TurnConfig>,
+) -> Option<TurnAllocation> {
+    let base_addr = sock.local_addr().ok()?;
+    let mut probed = false;
+    let mut candidates = Vec::new();
+    if let Some(s) = parse_relay_stun_addr(ws_url) {
+        candidates.push(s);
+    }
+    for s in stun_servers {
+        let t = s.trim();
+        if !t.is_empty() && !candidates.iter().any(|c| c == t) {
+            candidates.push(t.to_string());
+        }
+    }
+    for srv in candidates {
+        if let Ok(mut addrs) = srv.to_socket_addrs() {
+            if let Some(stun_addr) = addrs.find(|a| a.is_ipv4() == base_addr.is_ipv4()) {
+                if let Ok(mapped) = stun_probe(sock, stun_addr, Duration::from_millis(650)) {
+                    let _ = peer.add_srflx_candidate(mapped, base_addr);
+                    probed = true;
+                    break;
+                }
+            }
+        }
+    }
+    let _ = probed;
+
+    if let Some(cfg) = turn_cfg {
+        if !cfg.server.trim().is_empty() {
+            if let Ok(alloc) = TurnAllocation::allocate(sock, cfg, Duration::from_millis(1200)) {
+                let _ = peer.add_relayed_candidate(alloc.relayed_addr, base_addr);
+                return Some(alloc);
+            }
+        }
+    }
+    None
+}
+
+fn register_turn_permissions_from_sdp(
+    turn: &mut Option<TurnAllocation>,
+    sock: &UdpSocket,
+    sdp: &str,
+) {
+    let Some(alloc) = turn.as_mut() else {
+        return;
+    };
+    for line in sdp.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("a=candidate:") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() >= 5 {
+                if let Ok(ip) = parts[4].parse::<IpAddr>() {
+                    let _ = alloc.create_permission(sock, ip);
+                }
+            }
+        }
+    }
+}
+
+fn send_udp_or_turn(
+    sock: &UdpSocket,
+    turn: &Option<TurnAllocation>,
+    dest: SocketAddr,
+    data: &[u8],
+) {
+    if let Some(alloc) = turn.as_ref() {
+        let is_private_lan = match dest.ip() {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_loopback(),
+        };
+        if !is_private_lan {
+            let _ = TurnAllocation::send_indication(sock, alloc.server, dest, data);
+        }
+    }
+    let _ = sock.send_to(data, dest);
+}
+
 /// Live QoS telemetry snapshot (displayed in both Host and Client HUDs).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct LiveQosSnapshot {
     pub connected: bool,
     pub peer_confirmed: bool,
@@ -79,6 +181,10 @@ pub struct LiveQosSnapshot {
     pub rtt_ms: u32,
     pub capture_backend: String,
     pub privacy_screen: bool,
+    pub secure_desktop_active: bool,
+    pub relayed: bool,
+    pub monitors: Vec<String>,
+    pub active_monitor: u32,
     pub frames_sent_or_recv: u64,
     pub audio_packets: u64,
     pub last_file_received: Option<String>,
@@ -91,6 +197,7 @@ pub enum ClientCommand {
     Key(KeyEvent),
     SetPreset(PresetId),
     SetOverride(StreamOverride),
+    SelectMonitor(u32),
     RequestKeyframe,
     SetPrivacyScreen(bool),
     SendClipboard(String),
@@ -107,6 +214,27 @@ pub enum ClientCommand {
     },
     Power(PowerAction),
     Disconnect,
+}
+
+/// Bounded queue of raw Annex-B H.264 frames for hardware decoders (Android `MediaCodec`).
+#[derive(Clone, Default)]
+pub struct SharedNalQueue {
+    inner: Arc<Mutex<VecDeque<Vec<u8>>>>,
+}
+
+impl SharedNalQueue {
+    pub fn push(&self, nalus: Vec<u8>) {
+        if let Ok(mut g) = self.inner.lock() {
+            if g.len() >= 60 {
+                g.pop_front();
+            }
+            g.push_back(nalus);
+        }
+    }
+
+    pub fn pop(&self) -> Option<Vec<u8>> {
+        self.inner.lock().ok()?.pop_front()
+    }
 }
 
 type VideoFrameEntry = (u64, u32, u32, Vec<u8>);
@@ -149,6 +277,9 @@ pub struct HostEngineConfig {
     pub audit_log_path: Option<PathBuf>,
     pub use_synthetic_capture: bool,
     pub enable_audio: bool,
+    pub stun_servers: Vec<String>,
+    pub turn: Option<TurnConfig>,
+    pub monitor_index: usize,
 }
 
 impl Default for HostEngineConfig {
@@ -169,6 +300,33 @@ impl Default for HostEngineConfig {
             audit_log_path: None,
             use_synthetic_capture: false,
             enable_audio: true,
+            stun_servers: vec!["stun.cloudflare.com:3478".into()],
+            turn: None,
+            monitor_index: 0,
+        }
+    }
+}
+
+/// Runtime options for `ClientSessionEngine`.
+#[derive(Debug, Clone)]
+pub struct ClientEngineConfig {
+    pub relay_ws_url: String,
+    pub target_host_or_code: String,
+    pub enable_audio_playback: bool,
+    pub split_chroma_444: bool,
+    pub stun_servers: Vec<String>,
+    pub turn: Option<TurnConfig>,
+}
+
+impl Default for ClientEngineConfig {
+    fn default() -> Self {
+        Self {
+            relay_ws_url: "ws://127.0.0.1:48200/v1/ws".into(),
+            target_host_or_code: String::new(),
+            enable_audio_playback: true,
+            split_chroma_444: false,
+            stun_servers: vec!["stun.cloudflare.com:3478".into()],
+            turn: None,
         }
     }
 }
@@ -462,16 +620,22 @@ async fn run_host_loop(
     let mut capturer = if cfg.use_synthetic_capture {
         None
     } else {
-        Some(DesktopCapturer::new())
+        Some(DesktopCapturer::new_for_monitor(cfg.monitor_index))
     };
     let cap_backend = capturer
         .as_ref()
         .map(|c| c.backend_name())
         .unwrap_or("synthetic");
+    let monitors = capturer
+        .as_ref()
+        .map(|c| c.list_monitors())
+        .unwrap_or_else(|| vec!["0: Synthetic".into()]);
 
     if let Ok(mut g) = qos.lock() {
         g.host_id = host_id.clone();
         g.capture_backend = cap_backend.into();
+        g.monitors = monitors.clone();
+        g.active_monitor = cfg.monitor_index as u32;
         g.status = format!("Online — awaiting client ({cap_backend})");
     }
 
@@ -489,16 +653,27 @@ async fn run_host_loop(
 
     let mut pending_hs: Option<(String, SigmaHostHandshake, WebRtcPeer, UdpSocket)> = None;
     let mut active: Option<(EstablishedNoiseSession, WebRtcPeer, UdpSocket, bool)> = None;
+    let mut turn_alloc: Option<TurnAllocation> = None;
     let mut active_preset = PresetId::O1OfficeCrisp;
     let mut active_override = StreamOverride::default();
     let mut pacer = VfrPacer::new(true, 60, Instant::now());
+    let mut last_secure_desktop = false;
+    let mut active_monitor = cfg.monitor_index as u32;
     #[allow(unused_mut, unused_variables)]
     let mut split_chroma = false;
     #[allow(unused_mut, unused_variables)]
     let mut playout_delay_ms = 30u16;
 
     #[cfg(feature = "software-codec")]
-    let mut video_enc = LiveVideoEncoder::new(640, 360, 30, 3_000).ok();
+    let mut video_enc = LiveVideoEncoder::new(1280, 720, 60, 12_000)
+        .or_else(|_| LiveVideoEncoder::new(640, 360, 30, 3_000))
+        .ok();
+    #[cfg(feature = "software-codec")]
+    if let Some(ref enc) = video_enc {
+        if let Ok(mut g) = qos.lock() {
+            g.codec = enc.backend_name();
+        }
+    }
     #[allow(unused_mut)]
     let mut opus_enc = LiveOpusEncoder::new(active_preset.spec().audio).ok();
     #[cfg(windows)]
@@ -553,24 +728,39 @@ async fn run_host_loop(
                     let now = Instant::now();
                     let local_addr = sock.local_addr()?;
                     while let Ok((n, src)) = sock.recv_from(&mut udp_buf) {
-                        if let Ok(contents) = (&udp_buf[..n]).try_into() {
+                        let (eff_src, payload) =
+                            if turn_alloc.as_ref().is_some_and(|a| src == a.server) {
+                                if let Some((peer_addr, inner)) =
+                                    TurnAllocation::unwrap_data_indication(&udp_buf[..n])
+                                {
+                                    (peer_addr, inner)
+                                } else {
+                                    continue;
+                                }
+                            } else {
+                                (src, &udp_buf[..n])
+                            };
+                        if let Ok(contents) = payload.try_into() {
                             let _ = peer.handle_input(str0m::Input::Receive(
                                 now,
                                 str0m::net::Receive {
                                     proto: str0m::net::Protocol::Udp,
-                                    source: src,
+                                    source: eff_src,
                                     destination: local_addr,
                                     contents,
                                 },
                             ));
                         }
                     }
+                    if let Some(ref mut ta) = turn_alloc {
+                        ta.refresh_if_needed(sock);
+                    }
                     let _ = peer.handle_input(str0m::Input::Timeout(now));
 
                     loop {
                         match peer.poll_output()? {
                             str0m::Output::Transmit(tx) => {
-                                let _ = sock.send_to(&tx.contents, tx.destination);
+                                send_udp_or_turn(sock, &turn_alloc, tx.destination, &tx.contents);
                             }
                             str0m::Output::Event(ev) => {
                                 peer.track_event(&ev);
@@ -601,6 +791,12 @@ async fn run_host_loop(
                                                             tag: keys.compute_dc_confirm(DtlsRole::Passive),
                                                         })?;
                                                         let _ = peer.send_channel_bytes(cd.id, &reply);
+                                                        if let Ok(ml_bytes) = to_cbor(&ControlMsg::MonitorList {
+                                                            monitors: monitors.clone(),
+                                                            active_index: active_monitor,
+                                                        }) {
+                                                            let _ = peer.send_channel_bytes(cd.id, &ml_bytes);
+                                                        }
                                                         if let Some(ref mut a) = audit {
                                                             let _ = a.append(
                                                                 chrono::Utc::now().timestamp(),
@@ -612,26 +808,39 @@ async fn run_host_loop(
                                                         if let Ok(mut g) = qos.lock() {
                                                             g.connected = true;
                                                             g.peer_confirmed = true;
+                                                            g.relayed = turn_alloc.is_some();
                                                             g.status = "Connected (E2EE P2P streaming)".into();
                                                         }
                                                     }
                                                 }
+                                                ControlMsg::SelectMonitor { index } if *confirmed => {
+                                                    active_monitor = index;
+                                                    if let Some(ref mut c) = capturer {
+                                                        c.set_monitor(index as usize);
+                                                    }
+                                                    if let Ok(mut g) = qos.lock() {
+                                                        g.active_monitor = index;
+                                                    }
+                                                }
                                                 ControlMsg::PresetSwitch { preset } if *confirmed => {
                                                     active_preset = preset;
-                                                    if let Ok(plan) = resolve_encode_plan(active_preset, &active_override, &caps, &quirks, false, None, 1280, 720) {
+                                                    if let Ok(plan) = resolve_encode_plan(active_preset, &active_override, &caps, &quirks, false, None, 1920, 1080) {
                                                         pacer.set_mode(plan.vfr, plan.fps);
                                                         split_chroma = plan.chroma == ChromaMode::SplitChroma420 && cfg.use_synthetic_capture;
                                                         playout_delay_ms = preset.spec().playout_delay_ms;
                                                         #[cfg(feature = "software-codec")]
                                                         if let Some(ref mut enc) = video_enc {
-                                                            let _ = enc.reconfigure(plan.width.min(1280), plan.height.min(720), plan.fps, plan.target_bitrate_kbps);
+                                                            let (max_w, max_h) = if enc.is_hardware() { (3840, 2160) } else { (1280, 720) };
+                                                            let _ = enc.reconfigure(plan.width.min(max_w), plan.height.min(max_h), plan.fps.min(if enc.is_hardware() { 144 } else { 60 }), plan.target_bitrate_kbps);
                                                             enc.force_keyframe();
+                                                            if let Ok(mut g) = qos.lock() {
+                                                                g.codec = enc.backend_name();
+                                                            }
                                                         }
                                                         if let Some(ref mut oe) = opus_enc {
                                                             let _ = oe.reconfigure(preset.spec().audio);
                                                         }
                                                         if let Ok(mut g) = qos.lock() {
-                                                            g.codec = format!("{:?}", plan.codec);
                                                             g.chroma = format!("{:?}", plan.chroma);
                                                             g.bitrate_kbps = plan.target_bitrate_kbps;
                                                         }
@@ -640,11 +849,12 @@ async fn run_host_loop(
                                                 ControlMsg::StreamOverride(ov) if *confirmed => {
                                                     if ov.validate().is_ok() {
                                                         active_override = ov;
-                                                        if let Ok(plan) = resolve_encode_plan(active_preset, &active_override, &caps, &quirks, false, None, 1280, 720) {
+                                                        if let Ok(plan) = resolve_encode_plan(active_preset, &active_override, &caps, &quirks, false, None, 1920, 1080) {
                                                             pacer.set_mode(plan.vfr, plan.fps);
                                                             #[cfg(feature = "software-codec")]
                                                             if let Some(ref mut enc) = video_enc {
-                                                                let _ = enc.reconfigure(plan.width.min(1280), plan.height.min(720), plan.fps, plan.target_bitrate_kbps);
+                                                                let (max_w, max_h) = if enc.is_hardware() { (3840, 2160) } else { (1280, 720) };
+                                                                let _ = enc.reconfigure(plan.width.min(max_w), plan.height.min(max_h), plan.fps.min(if enc.is_hardware() { 144 } else { 60 }), plan.target_bitrate_kbps);
                                                                 enc.force_keyframe();
                                                             }
                                                         }
@@ -711,6 +921,22 @@ async fn run_host_loop(
                             },
                             None => (synth.next_frame(), true),
                         };
+                        // Notify client when DXGI reports Secure Desktop / UAC / Lock transition
+                        let sd_now = capturer
+                            .as_ref()
+                            .is_some_and(|c| c.is_secure_desktop_active());
+                        if sd_now != last_secure_desktop {
+                            last_secure_desktop = sd_now;
+                            if let Ok(mut g) = qos.lock() {
+                                g.secure_desktop_active = sd_now;
+                            }
+                            if let Some(cid) = peer.control_dc {
+                                if let Ok(b) = to_cbor(&ControlMsg::SecureDesktopNotice { active: sd_now }) {
+                                    let _ = peer.send_channel_bytes(cid, &b);
+                                }
+                            }
+                        }
+
                         let action = pacer.tick(dirty || frames_sent == 0, now);
                         if action != VfrAction::Skip {
                             #[cfg(feature = "software-codec")]
@@ -807,10 +1033,18 @@ async fn run_host_loop(
                             let local_port = sock.local_addr()?.port();
                             if is_loopback {
                                 peer.add_local_udp_candidate(sock.local_addr()?)?;
+                                turn_alloc = None;
                             } else {
                                 for ip in rnova_webrtc::gather_local_ips() {
                                     let _ = peer.add_local_udp_candidate(std::net::SocketAddr::new(ip, local_port));
                                 }
+                                turn_alloc = gather_nat_candidates(
+                                    &sock,
+                                    &mut peer,
+                                    ws_url,
+                                    &cfg.stun_servers,
+                                    cfg.turn.as_ref(),
+                                );
                             }
                             let (msg2, hs) = SigmaHostHandshake::process_msg1_and_create_msg2(
                                 &payload,
@@ -833,18 +1067,22 @@ async fn run_host_loop(
                                     active = Some((keys, peer, sock, false));
                                 }
                             }
-                        } else if let Some((ref mut keys, ref mut peer, _, _)) = active {
+                        } else if let Some((ref mut keys, ref mut peer, ref sock_ref, _)) = active {
                             if let Ok(plain) = keys.open_signaling(&payload) {
                                 if let Ok(sdp) = String::from_utf8(plain) {
                                     if sdp.starts_with("candidate:") {
+                                        register_turn_permissions_from_sdp(&mut turn_alloc, sock_ref, &format!("a={sdp}"));
                                         let _ = peer.add_remote_ice_candidate(&sdp);
-                                    } else if let Ok(answer_sdp) = peer.accept_pinned_offer(&sdp, keys.peer_dtls_fp()) {
-                                        let sealed = keys.seal_signaling(answer_sdp.as_bytes())?;
-                                        send_sig(&mut ws, &SignalingMsg::CipherEnvelope {
-                                            session_id,
-                                            seq: seq + 1,
-                                            payload_b64: b64_enc(&sealed),
-                                        }).await?;
+                                    } else {
+                                        register_turn_permissions_from_sdp(&mut turn_alloc, sock_ref, &sdp);
+                                        if let Ok(answer_sdp) = peer.accept_pinned_offer(&sdp, keys.peer_dtls_fp()) {
+                                            let sealed = keys.seal_signaling(answer_sdp.as_bytes())?;
+                                            send_sig(&mut ws, &SignalingMsg::CipherEnvelope {
+                                                session_id,
+                                                seq: seq + 1,
+                                                payload_b64: b64_enc(&sealed),
+                                            }).await?;
+                                        }
                                     }
                                 }
                             }
@@ -1006,6 +1244,7 @@ fn handle_host_port_map(
 pub struct RunningClientHandle {
     pub cmd_tx: mpsc::UnboundedSender<ClientCommand>,
     pub frame: SharedVideoFrame,
+    pub nal_queue: SharedNalQueue,
     pub qos: Arc<Mutex<LiveQosSnapshot>>,
     pub stop: Arc<AtomicBool>,
 }
@@ -1032,10 +1271,22 @@ pub fn spawn_client_engine(
     enable_audio_playback: bool,
     split_chroma_444: bool,
 ) -> RunningClientHandle {
+    spawn_client_engine_with_config(ClientEngineConfig {
+        relay_ws_url,
+        target_host_or_code,
+        enable_audio_playback,
+        split_chroma_444,
+        ..Default::default()
+    })
+}
+
+/// Start a real P2P client session with explicit STUN/TURN configuration.
+pub fn spawn_client_engine_with_config(cfg: ClientEngineConfig) -> RunningClientHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let frame = SharedVideoFrame::default();
+    let nal_queue = SharedNalQueue::default();
     let qos = Arc::new(Mutex::new(LiveQosSnapshot {
-        host_id: target_host_or_code.clone(),
+        host_id: cfg.target_host_or_code.clone(),
         status: "Connecting…".into(),
         ..Default::default()
     }));
@@ -1043,6 +1294,7 @@ pub fn spawn_client_engine(
     let handle = RunningClientHandle {
         cmd_tx,
         frame: frame.clone(),
+        nal_queue: nal_queue.clone(),
         qos: qos.clone(),
         stop: stop.clone(),
     };
@@ -1054,17 +1306,7 @@ pub fn spawn_client_engine(
             .build()
             .expect("client tokio runtime");
         rt.block_on(async move {
-            if let Err(e) = run_client_loop(
-                &relay_ws_url,
-                &target_host_or_code,
-                cmd_rx,
-                frame,
-                qos.clone(),
-                stop,
-                enable_audio_playback,
-                split_chroma_444,
-            )
-            .await
+            if let Err(e) = run_client_loop(cfg, cmd_rx, frame, nal_queue, qos.clone(), stop).await
             {
                 if let Ok(mut g) = qos.lock() {
                     g.connected = false;
@@ -1078,15 +1320,18 @@ pub fn spawn_client_engine(
 
 #[allow(clippy::too_many_arguments, unused_variables, unused_assignments)]
 async fn run_client_loop(
-    relay_ws_url: &str,
-    target_host_or_code: &str,
+    cfg: ClientEngineConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<ClientCommand>,
     shared_frame: SharedVideoFrame,
+    shared_nal_queue: SharedNalQueue,
     qos: Arc<Mutex<LiveQosSnapshot>>,
     stop: Arc<AtomicBool>,
-    enable_audio_playback: bool,
-    #[allow(unused_mut)] mut split_chroma: bool,
 ) -> anyhow::Result<()> {
+    let relay_ws_url = cfg.relay_ws_url.as_str();
+    let target_host_or_code = cfg.target_host_or_code.as_str();
+    let enable_audio_playback = cfg.enable_audio_playback;
+    #[allow(unused_mut)]
+    let mut split_chroma = cfg.split_chroma_444;
     let client_signer = InMemoryP256Signer::generate()?;
     let (mut ws, _) = tokio_tungstenite::connect_async(relay_ws_url).await?;
     let _challenge = ws.next().await;
@@ -1121,12 +1366,20 @@ async fn run_client_loop(
     sock.set_nonblocking(true)?;
     let mut peer = WebRtcPeer::new(DtlsRole::Active, Instant::now())?;
     let local_port = sock.local_addr()?.port();
+    let mut turn_alloc: Option<TurnAllocation> = None;
     if is_loopback {
         peer.add_local_udp_candidate(sock.local_addr()?)?;
     } else {
         for ip in rnova_webrtc::gather_local_ips() {
             let _ = peer.add_local_udp_candidate(std::net::SocketAddr::new(ip, local_port));
         }
+        turn_alloc = gather_nat_candidates(
+            &sock,
+            &mut peer,
+            relay_ws_url,
+            &cfg.stun_servers,
+            cfg.turn.as_ref(),
+        );
     }
 
     // 3-message Noise + SIGMA handshake pinning DTLS fingerprint
@@ -1183,9 +1436,11 @@ async fn run_client_loop(
         other => anyhow::bail!("ws closed awaiting answer: {other:?}"),
     };
     let answer_sdp = String::from_utf8(keys.open_signaling(&sealed_answer)?)?;
+    register_turn_permissions_from_sdp(&mut turn_alloc, &sock, &answer_sdp);
     peer.accept_pinned_answer(&answer_sdp, keys.peer_dtls_fp())?;
 
     if let Ok(mut g) = qos.lock() {
+        g.relayed = turn_alloc.is_some();
         g.status = "DTLS handshake…".into();
     }
 
@@ -1251,6 +1506,13 @@ async fn run_client_loop(
                         ClientCommand::SetOverride(ov) => {
                             if let Some(cid) = peer.control_dc {
                                 if let Ok(b) = to_cbor(&ControlMsg::StreamOverride(ov)) {
+                                    let _ = peer.send_channel_bytes(cid, &b);
+                                }
+                            }
+                        }
+                        ClientCommand::SelectMonitor(index) => {
+                            if let Some(cid) = peer.control_dc {
+                                if let Ok(b) = to_cbor(&ControlMsg::SelectMonitor { index }) {
                                     let _ = peer.send_channel_bytes(cid, &b);
                                 }
                             }
@@ -1340,24 +1602,39 @@ async fn run_client_loop(
 
                 let now = Instant::now();
                 while let Ok((n, src)) = sock.recv_from(&mut udp_buf) {
-                    if let Ok(contents) = (&udp_buf[..n]).try_into() {
+                    let (eff_src, payload) =
+                        if turn_alloc.as_ref().is_some_and(|a| src == a.server) {
+                            if let Some((peer_addr, inner)) =
+                                TurnAllocation::unwrap_data_indication(&udp_buf[..n])
+                            {
+                                (peer_addr, inner)
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            (src, &udp_buf[..n])
+                        };
+                    if let Ok(contents) = payload.try_into() {
                         let _ = peer.handle_input(str0m::Input::Receive(
                             now,
                             str0m::net::Receive {
                                 proto: str0m::net::Protocol::Udp,
-                                source: src,
+                                source: eff_src,
                                 destination: local_addr,
                                 contents,
                             },
                         ));
                     }
                 }
+                if let Some(ref mut ta) = turn_alloc {
+                    ta.refresh_if_needed(&sock);
+                }
                 let _ = peer.handle_input(str0m::Input::Timeout(now));
 
                 loop {
                     match peer.poll_output()? {
                         str0m::Output::Transmit(tx) => {
-                            let _ = sock.send_to(&tx.contents, tx.destination);
+                            send_udp_or_turn(&sock, &turn_alloc, tx.destination, &tx.contents);
                         }
                         str0m::Output::Event(ev) => {
                             peer.track_event(&ev);
@@ -1382,6 +1659,17 @@ async fn run_client_loop(
                                                     }
                                                 }
                                             }
+                                            ControlMsg::MonitorList { monitors, active_index } => {
+                                                if let Ok(mut g) = qos.lock() {
+                                                    g.monitors = monitors;
+                                                    g.active_monitor = active_index;
+                                                }
+                                            }
+                                            ControlMsg::SecureDesktopNotice { active } => {
+                                                if let Ok(mut g) = qos.lock() {
+                                                    g.secure_desktop_active = active;
+                                                }
+                                            }
                                             ControlMsg::Clipboard(ClipboardPayload::Text { text }) => {
                                                 let mut cb = ClipboardBridge::default();
                                                 cb.set_text(&text);
@@ -1392,6 +1680,7 @@ async fn run_client_loop(
                                 }
                                 str0m::Event::MediaData(md) => {
                                     if Some(md.mid) == peer.video_mid {
+                                        shared_nal_queue.push(md.data.to_vec());
                                         #[cfg(feature = "software-codec")]
                                         if let Some(ref mut dec) = video_dec {
                                             if let Ok(Some(DecodedRgbaFrame { width, height, rgba })) =

@@ -1,4 +1,4 @@
-RemoteNovaDesk v1.0.0 — Quickstart (Apache-2.0, Clean-Room)
+RemoteNovaDesk v1.1.0 — Quickstart (Apache-2.0, Clean-Room)
 ===========================================================
 
 Single-File Unified App (`RemoteNovaDesk.exe`):

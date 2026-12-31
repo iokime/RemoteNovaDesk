@@ -2,15 +2,17 @@
 //! Unified RemoteNovaDesk desktop application (`eframe` / `wgpu` / `egui` — MIT OR Apache-2.0).
 //!
 //! Ships Client, Host, and Client+Host modes inside **one single executable** (`RemoteNovaDesk`).
-//! Users choose **Client**, **Host**, or **Client + Host** right inside the app (or via
-//! `--mode client|host|both` / `--host-headless [--relay <ws_url>] [--direct-port <port>]`).
+//! Features hardware Media Foundation H.264 (NVENC/AMF/QSV) with automatic OpenH264 fallback,
+//! multi-monitor capture/switching, full keyboard scancodes + Polish Unicode input, real mouse
+//! press/release/drag, STUN/BYO-TURN NAT traversal + Two-STUN diagnostics, persistent local
+//! `config.json` (no secrets), and `--host-headless` server mode.
 
 use eframe::egui;
-use rnova_capture::enumerate_dxgi_adapters;
+use rnova_capture::{enumerate_dxgi_adapters, DesktopCapturer};
 use rnova_core::{
-    spawn_client_engine, spawn_host_engine, AccountClient, AuthSession, ClientCommand,
-    ClientSessionController, FleetDeviceEntry, HostEngineConfig, RunningClientHandle,
-    RunningHostHandle, SessionConfig,
+    spawn_client_engine_with_config, spawn_host_engine, AccountClient, AuthSession, ClientCommand,
+    ClientEngineConfig, ClientSessionController, FleetDeviceEntry, HostEngineConfig,
+    RunningClientHandle, RunningHostHandle, SessionConfig,
 };
 use rnova_crypto::{generate_assist_code, host_routing_id, IdentitySigner, InMemoryP256Signer};
 use rnova_encode::{evaluate_quirks, load_default_quirks, probe_hardware_encoders};
@@ -18,12 +20,16 @@ use rnova_proto::{
     KeyEvent, MouseButtonId, PowerAction, PresetId, RealtimeInput, RemoteAssistConsentMode,
     StreamOverride,
 };
-use rnova_webrtc::gather_local_ips;
+use rnova_webrtc::{detect_nat_type, gather_local_ips, TurnConfig};
+use serde::{Deserialize, Serialize};
+use std::net::ToSocketAddrs;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum AppMode {
     Client,
     Host,
@@ -38,6 +44,78 @@ enum AuthTab {
     SmsOtp,
 }
 
+/// Non-secret persisted preferences stored in `%APPDATA%\RemoteNovaDesk\config.json`
+/// (or `~/.config/RemoteNovaDesk/config.json`). Passwords/TURN credentials/keys are NEVER stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppConfig {
+    mode: AppMode,
+    relay_url: String,
+    host_use_direct_lan: bool,
+    host_direct_port: u16,
+    host_relay_ws_url: String,
+    stun_server: String,
+    turn_server: String,
+    turn_username: String,
+    preset: PresetId,
+    audio_enabled: bool,
+    port_allowlist: Vec<String>,
+    monitor_index: usize,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            mode: AppMode::Client,
+            relay_url: "ws://127.0.0.1:48200/v1/ws".into(),
+            host_use_direct_lan: true,
+            host_direct_port: 48_200,
+            host_relay_ws_url: "wss://signal.example.com/v1/ws".into(),
+            stun_server: "stun.cloudflare.com:3478".into(),
+            turn_server: String::new(),
+            turn_username: String::new(),
+            preset: PresetId::O1OfficeCrisp,
+            audio_enabled: true,
+            port_allowlist: Vec::new(),
+            monitor_index: 0,
+        }
+    }
+}
+
+fn config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join("RemoteNovaDesk").join("config.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|p| {
+            PathBuf::from(p)
+                .join(".config")
+                .join("RemoteNovaDesk")
+                .join("config.json")
+        })
+    }
+}
+
+fn load_config() -> AppConfig {
+    config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_config(cfg: &AppConfig) {
+    if let Some(path) = config_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(cfg) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
 fn load_signer() -> Arc<dyn IdentitySigner> {
     #[cfg(windows)]
     {
@@ -49,6 +127,96 @@ fn load_signer() -> Arc<dyn IdentitySigner> {
         }
     }
     Arc::new(InMemoryP256Signer::generate().expect("ephemeral signer"))
+}
+
+fn egui_key_to_scancode(key: egui::Key) -> Option<(u16, bool)> {
+    use egui::Key::*;
+    let pair = match key {
+        Escape => (0x01, false),
+        Num1 => (0x02, false),
+        Num2 => (0x03, false),
+        Num3 => (0x04, false),
+        Num4 => (0x05, false),
+        Num5 => (0x06, false),
+        Num6 => (0x07, false),
+        Num7 => (0x08, false),
+        Num8 => (0x09, false),
+        Num9 => (0x0A, false),
+        Num0 => (0x0B, false),
+        Minus => (0x0C, false),
+        Equals => (0x0D, false),
+        Backspace => (0x0E, false),
+        Tab => (0x0F, false),
+        Q => (0x10, false),
+        W => (0x11, false),
+        E => (0x12, false),
+        R => (0x13, false),
+        T => (0x14, false),
+        Y => (0x15, false),
+        U => (0x16, false),
+        I => (0x17, false),
+        O => (0x18, false),
+        P => (0x19, false),
+        OpenBracket => (0x1A, false),
+        CloseBracket => (0x1B, false),
+        Enter => (0x1C, false),
+        A => (0x1E, false),
+        S => (0x1F, false),
+        D => (0x20, false),
+        F => (0x21, false),
+        G => (0x22, false),
+        H => (0x23, false),
+        J => (0x24, false),
+        K => (0x25, false),
+        L => (0x26, false),
+        Semicolon => (0x27, false),
+        Quote => (0x28, false),
+        Backtick => (0x29, false),
+        Backslash => (0x2B, false),
+        Z => (0x2C, false),
+        X => (0x2D, false),
+        C => (0x2E, false),
+        V => (0x2F, false),
+        B => (0x30, false),
+        N => (0x31, false),
+        M => (0x32, false),
+        Comma => (0x33, false),
+        Period => (0x34, false),
+        Slash => (0x35, false),
+        Space => (0x39, false),
+        F1 => (0x3B, false),
+        F2 => (0x3C, false),
+        F3 => (0x3D, false),
+        F4 => (0x3E, false),
+        F5 => (0x3F, false),
+        F6 => (0x40, false),
+        F7 => (0x41, false),
+        F8 => (0x42, false),
+        F9 => (0x43, false),
+        F10 => (0x44, false),
+        F11 => (0x57, false),
+        F12 => (0x58, false),
+        Home => (0x47, true),
+        ArrowUp => (0x48, true),
+        PageUp => (0x49, true),
+        ArrowLeft => (0x4B, true),
+        ArrowRight => (0x4D, true),
+        End => (0x4F, true),
+        ArrowDown => (0x50, true),
+        PageDown => (0x51, true),
+        Insert => (0x52, true),
+        Delete => (0x53, true),
+        _ => return None,
+    };
+    Some(pair)
+}
+
+#[derive(Default)]
+struct ModifierEdges {
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    super_key: bool,
 }
 
 struct RemoteNovaDeskApp {
@@ -79,12 +247,23 @@ struct RemoteNovaDeskApp {
     video_texture: Option<egui::TextureHandle>,
     last_frame_seq: u64,
     pending_msg: Arc<Mutex<Option<String>>>,
+    mod_edges: ModifierEdges,
+    was_focused: bool,
+
+    // Shared NAT / STUN / TURN settings (TURN credential stays in RAM only!)
+    stun_server: String,
+    turn_server: String,
+    turn_username: String,
+    turn_credential: String,
+    nat_diag_result: String,
 
     // Host state
     signer: Arc<dyn IdentitySigner>,
     host_id: String,
     protection_label: String,
     local_lan_ips: Vec<String>,
+    host_monitors: Vec<String>,
+    host_monitor_index: usize,
     gpu_summary: String,
     encoder_summary: String,
     host_use_direct_lan: bool,
@@ -100,8 +279,13 @@ struct RemoteNovaDeskApp {
 }
 
 impl RemoteNovaDeskApp {
-    fn new(initial_mode: AppMode) -> Self {
-        let cfg = SessionConfig::default();
+    fn new(mode_override: Option<AppMode>) -> Self {
+        let saved = load_config();
+        let initial_mode = mode_override.unwrap_or(saved.mode);
+        let cfg = SessionConfig {
+            preset: saved.preset,
+            ..Default::default()
+        };
         let spec = cfg.preset.spec();
 
         let signer = load_signer();
@@ -114,6 +298,10 @@ impl RemoteNovaDeskApp {
                 std::net::IpAddr::V6(v6) => format!("[{v6}]"),
             })
             .collect();
+
+        let probe_cap = DesktopCapturer::new();
+        let host_monitors = probe_cap.list_monitors();
+        drop(probe_cap);
 
         let adapters = enumerate_dxgi_adapters().unwrap_or_default();
         let enc = probe_hardware_encoders();
@@ -136,7 +324,7 @@ impl RemoteNovaDeskApp {
                 .join(" · ")
         };
         let encoder_summary = format!(
-            "NVENC: {} | AMF: {} | oneVPL: {} | SW H.264: OpenH264 (BSD-2-Clause)",
+            "HW MF H.264 + NVENC: {} | AMF: {} | oneVPL: {} | SW fallback: OpenH264",
             enc.nvenc_max_api_version.as_deref().unwrap_or("no"),
             enc.amf_runtime_version.as_deref().unwrap_or("no"),
             if enc.onevpl_available { "yes" } else { "no" }
@@ -145,7 +333,7 @@ impl RemoteNovaDeskApp {
         Self {
             mode: initial_mode,
             controller: ClientSessionController::new(cfg, "Unknown GPU"),
-            relay_url: "ws://127.0.0.1:48200/v1/ws".into(),
+            relay_url: saved.relay_url,
             host_or_assist_code: String::new(),
             auth_tab: AuthTab::AccountlessQr,
             otp_dest: String::new(),
@@ -160,7 +348,7 @@ impl RemoteNovaDeskApp {
             status_line: "Ready — choose Client, Host, or Client + Host".into(),
             privacy_screen: false,
             relative_mouse_mode: false,
-            audio_enabled: true,
+            audio_enabled: saved.audio_enabled,
             port_map_target: "127.0.0.1:22".into(),
             clipboard_draft: String::new(),
             wol_mac_draft: "AA:BB:CC:DD:EE:FF".into(),
@@ -168,47 +356,101 @@ impl RemoteNovaDeskApp {
             video_texture: None,
             last_frame_seq: 0,
             pending_msg: Arc::new(Mutex::new(None)),
+            mod_edges: ModifierEdges::default(),
+            was_focused: true,
+
+            stun_server: saved.stun_server,
+            turn_server: saved.turn_server,
+            turn_username: saved.turn_username,
+            turn_credential: String::new(),
+            nat_diag_result: "Not tested yet".into(),
 
             signer,
             host_id,
             protection_label,
             local_lan_ips,
+            host_monitors,
+            host_monitor_index: saved.monitor_index,
             gpu_summary,
             encoder_summary,
-            host_use_direct_lan: true,
-            host_direct_port_str: "48200".into(),
-            host_relay_ws_url: "wss://signal.example.com/v1/ws".into(),
+            host_use_direct_lan: saved.host_use_direct_lan,
+            host_direct_port_str: saved.host_direct_port.to_string(),
+            host_relay_ws_url: saved.host_relay_ws_url,
             host_assist_code: String::new(),
             host_consent_full_control: true,
             host_allow_file_transfer: true,
             host_allowlist_input: "127.0.0.1:3240".into(),
-            host_allowlist_entries: Vec::new(),
+            host_allowlist_entries: saved.port_allowlist,
             host_running: None,
             host_status_note: "Idle — click Start Hosting to accept zero-trust P2P sessions".into(),
         }
     }
 
+    fn persist_config(&self) {
+        save_config(&AppConfig {
+            mode: self.mode,
+            relay_url: self.relay_url.clone(),
+            host_use_direct_lan: self.host_use_direct_lan,
+            host_direct_port: self.host_direct_port_str.trim().parse().unwrap_or(48_200),
+            host_relay_ws_url: self.host_relay_ws_url.clone(),
+            stun_server: self.stun_server.clone(),
+            turn_server: self.turn_server.clone(),
+            turn_username: self.turn_username.clone(),
+            preset: self.controller.config.preset,
+            audio_enabled: self.audio_enabled,
+            port_allowlist: self.host_allowlist_entries.clone(),
+            monitor_index: self.host_monitor_index,
+        });
+    }
+
+    fn active_turn_config(&self) -> Option<TurnConfig> {
+        let srv = self.turn_server.trim();
+        if srv.is_empty() {
+            return None;
+        }
+        Some(TurnConfig {
+            server: srv.to_string(),
+            username: self.turn_username.trim().to_string(),
+            credential: self.turn_credential.clone(),
+            shared_secret: None,
+        })
+    }
+
+    fn active_stun_list(&self) -> Vec<String> {
+        let s = self.stun_server.trim();
+        if s.is_empty() {
+            Vec::new()
+        } else {
+            vec![s.to_string()]
+        }
+    }
+
     fn connect(&mut self) {
         self.disconnect();
+        self.persist_config();
         let relay = self.relay_url.trim().to_string();
         let target = self.host_or_assist_code.trim().to_string();
         let split_chroma = self.controller.config.preset == PresetId::O1OfficeCrisp;
-        self.active_session = Some(spawn_client_engine(
-            relay.clone(),
-            target.clone(),
-            self.audio_enabled,
-            split_chroma,
-        ));
+        self.active_session = Some(spawn_client_engine_with_config(ClientEngineConfig {
+            relay_ws_url: relay.clone(),
+            target_host_or_code: target.clone(),
+            enable_audio_playback: self.audio_enabled,
+            split_chroma_444: split_chroma,
+            stun_servers: self.active_stun_list(),
+            turn: self.active_turn_config(),
+        }));
         self.last_frame_seq = 0;
         self.status_line = format!("Connecting Noise+SIGMA P2P to {target} via {relay}");
     }
 
     fn disconnect(&mut self) {
         if let Some(h) = self.active_session.take() {
+            h.send(ClientCommand::Key(KeyEvent::ReleaseAll));
             h.disconnect();
         }
         self.video_texture = None;
         self.last_frame_seq = 0;
+        self.mod_edges = ModifierEdges::default();
         self.status_line = "Client disconnected".into();
     }
 
@@ -216,6 +458,7 @@ impl RemoteNovaDeskApp {
         if self.host_running.is_some() {
             return;
         }
+        self.persist_config();
         let port = self
             .host_direct_port_str
             .trim()
@@ -236,6 +479,9 @@ impl RemoteNovaDeskApp {
             allow_file_transfer: self.host_allow_file_transfer,
             port_allowlist: self.host_allowlist_entries.clone(),
             audit_log_path: Some(std::env::temp_dir().join("remotenovadesk-audit.jsonl")),
+            stun_servers: self.active_stun_list(),
+            turn: self.active_turn_config(),
+            monitor_index: self.host_monitor_index,
             ..Default::default()
         };
         self.host_running = Some(spawn_host_engine(cfg, self.signer.clone()));
@@ -253,6 +499,35 @@ impl RemoteNovaDeskApp {
         }
         self.host_status_note = "Stopped — all sessions closed, held keys released".into();
         self.status_line = "Host stopped".into();
+    }
+
+    fn trigger_nat_diag(&mut self) {
+        let primary = if self.stun_server.trim().is_empty() {
+            "stun.cloudflare.com:3478".to_string()
+        } else {
+            self.stun_server.trim().to_string()
+        };
+        let slot = self.pending_msg.clone();
+        self.nat_diag_result = "Probing STUN servers…".into();
+        std::thread::spawn(move || {
+            let resolve = |s: &str| s.to_socket_addrs().ok().and_then(|mut it| it.next());
+            let out = match (resolve(&primary), resolve("stun.l.google.com:19302")) {
+                (Some(a), Some(b)) => {
+                    let (nat, r1, r2) = detect_nat_type(a, b, Duration::from_millis(1200));
+                    format!(
+                        "NAT:{} | {} (m1={:?}, m2={:?})",
+                        nat.display_label(),
+                        primary,
+                        r1,
+                        r2
+                    )
+                }
+                _ => "NAT:Could not resolve STUN hostnames".into(),
+            };
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(out);
+            }
+        });
     }
 
     fn send_cmd(&self, cmd: ClientCommand) {
@@ -291,6 +566,25 @@ impl RemoteNovaDeskApp {
             mac[i] = u8::from_str_radix(p, 16).ok()?;
         }
         Some(mac)
+    }
+
+    fn render_nat_section(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("NAT Traversal (STUN / BYO-TURN)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("STUN server (host:port):");
+                ui.text_edit_singleline(&mut self.stun_server);
+                ui.label("BYO-TURN server (optional, e.g. turn.example.com:3478):");
+                ui.text_edit_singleline(&mut self.turn_server);
+                ui.label("TURN username:");
+                ui.text_edit_singleline(&mut self.turn_username);
+                ui.label("TURN credential (RAM only, never saved):");
+                ui.add(egui::TextEdit::singleline(&mut self.turn_credential).password(true));
+                if ui.button("Diagnose NAT (Two-STUN)").clicked() {
+                    self.trigger_nat_diag();
+                }
+                ui.small(&self.nat_diag_result);
+            });
     }
 
     fn render_client_sidebar(&mut self, ui: &mut egui::Ui) {
@@ -408,6 +702,33 @@ impl RemoteNovaDeskApp {
                 }
             }
 
+            // Remote monitor switcher (when host reports multiple displays)
+            if let Some(ref h) = self.active_session {
+                let q = h.qos_snapshot();
+                if q.secure_desktop_active {
+                    ui.separator();
+                    ui.colored_label(
+                        egui::Color32::from_rgb(240, 175, 60),
+                        "⚠ Secure Desktop / UAC active on Host (GDI fallback)",
+                    );
+                }
+                if q.monitors.len() > 1 {
+                    ui.separator();
+                    ui.heading("Remote Display");
+                    for (i, label) in q.monitors.iter().enumerate() {
+                        if ui
+                            .selectable_label(q.active_monitor == i as u32, label)
+                            .clicked()
+                        {
+                            self.send_cmd(ClientCommand::SelectMonitor(i as u32));
+                        }
+                    }
+                }
+            }
+
+            ui.separator();
+            self.render_nat_section(ui);
+
             ui.separator();
             ui.heading("Quality Presets (Live)");
             for preset in PresetId::ALL {
@@ -421,6 +742,7 @@ impl RemoteNovaDeskApp {
                     self.bitrate_cap_mbps = (spec.max_bitrate_kbps / 1000) as f32;
                     self.fps_cap = spec.fps as f32;
                     self.send_cmd(ClientCommand::SetPreset(preset));
+                    self.persist_config();
                     self.status_line = format!("Preset → {}", preset.display_name());
                 }
             }
@@ -494,6 +816,115 @@ impl RemoteNovaDeskApp {
         });
     }
 
+    fn forward_input_events(&mut self, ui: &egui::Ui, rect: egui::Rect, hovered: bool) {
+        let focused = ui.input(|i| i.focused);
+        if self.was_focused && !focused {
+            self.send_cmd(ClientCommand::Key(KeyEvent::ReleaseAll));
+            self.mod_edges = ModifierEdges::default();
+        }
+        self.was_focused = focused;
+
+        if !focused {
+            return;
+        }
+
+        // Sync modifier edge changes cleanly
+        let mods = ui.input(|i| i.modifiers);
+        let super_down = mods.mac_cmd || (mods.command && cfg!(not(windows)));
+        let mut mod_events = Vec::new();
+        for (now_down, prev, code, extended) in [
+            (mods.ctrl, &mut self.mod_edges.ctrl, 0x1Du16, false),
+            (mods.shift, &mut self.mod_edges.shift, 0x2Au16, false),
+            (mods.alt, &mut self.mod_edges.alt, 0x38u16, false),
+            (super_down, &mut self.mod_edges.super_key, 0x5Bu16, true),
+        ] {
+            if now_down != *prev {
+                *prev = now_down;
+                mod_events.push(KeyEvent::Scancode {
+                    code,
+                    extended,
+                    down: now_down,
+                });
+            }
+        }
+        for ev in mod_events {
+            self.send_cmd(ClientCommand::Key(ev));
+        }
+
+        let shortcut_held = mods.ctrl || mods.alt || mods.mac_cmd;
+        for ev in ui.input(|i| i.events.clone()) {
+            match ev {
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    ..
+                } if hovered || rect.contains(pos) => {
+                    let b = match button {
+                        egui::PointerButton::Primary => MouseButtonId::Left,
+                        egui::PointerButton::Secondary => MouseButtonId::Right,
+                        egui::PointerButton::Middle => MouseButtonId::Middle,
+                        egui::PointerButton::Extra1 => MouseButtonId::Back,
+                        egui::PointerButton::Extra2 => MouseButtonId::Forward,
+                    };
+                    self.send_cmd(ClientCommand::Realtime(RealtimeInput::MouseButton {
+                        button: b,
+                        down: pressed,
+                    }));
+                }
+                egui::Event::Text(text) if !shortcut_held && !ui.ctx().wants_keyboard_input() => {
+                    self.send_cmd(ClientCommand::Key(KeyEvent::UnicodeText { text }));
+                }
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat: false,
+                    ..
+                } if !ui.ctx().wants_keyboard_input() => {
+                    let is_nav_or_fn = matches!(
+                        key,
+                        egui::Key::Escape
+                            | egui::Key::Enter
+                            | egui::Key::Backspace
+                            | egui::Key::Tab
+                            | egui::Key::ArrowUp
+                            | egui::Key::ArrowDown
+                            | egui::Key::ArrowLeft
+                            | egui::Key::ArrowRight
+                            | egui::Key::Home
+                            | egui::Key::End
+                            | egui::Key::PageUp
+                            | egui::Key::PageDown
+                            | egui::Key::Insert
+                            | egui::Key::Delete
+                            | egui::Key::F1
+                            | egui::Key::F2
+                            | egui::Key::F3
+                            | egui::Key::F4
+                            | egui::Key::F5
+                            | egui::Key::F6
+                            | egui::Key::F7
+                            | egui::Key::F8
+                            | egui::Key::F9
+                            | egui::Key::F10
+                            | egui::Key::F11
+                            | egui::Key::F12
+                    );
+                    if shortcut_held || is_nav_or_fn {
+                        if let Some((code, extended)) = egui_key_to_scancode(key) {
+                            self.send_cmd(ClientCommand::Key(KeyEvent::Scancode {
+                                code,
+                                extended,
+                                down: pressed,
+                            }));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn render_client_viewport(&mut self, ui: &mut egui::Ui) {
         if let Some(ref tex) = self.video_texture {
             let avail = ui.available_size();
@@ -503,6 +934,7 @@ impl RemoteNovaDeskApp {
                     .sense(egui::Sense::click_and_drag()),
             );
             let rect = resp.rect;
+            let hovered = resp.hover_pos().is_some();
             if let Some(pos) = resp.hover_pos() {
                 if self.relative_mouse_mode {
                     let d = ui.input(|i| i.pointer.delta());
@@ -530,31 +962,7 @@ impl RemoteNovaDeskApp {
                     }));
                 }
             }
-            if resp.clicked() {
-                self.send_cmd(ClientCommand::Realtime(RealtimeInput::MouseButton {
-                    button: MouseButtonId::Left,
-                    down: true,
-                }));
-                self.send_cmd(ClientCommand::Realtime(RealtimeInput::MouseButton {
-                    button: MouseButtonId::Left,
-                    down: false,
-                }));
-            }
-            if resp.secondary_clicked() {
-                self.send_cmd(ClientCommand::Realtime(RealtimeInput::MouseButton {
-                    button: MouseButtonId::Right,
-                    down: true,
-                }));
-                self.send_cmd(ClientCommand::Realtime(RealtimeInput::MouseButton {
-                    button: MouseButtonId::Right,
-                    down: false,
-                }));
-            }
-            for ev in ui.input(|i| i.events.clone()) {
-                if let egui::Event::Text(text) = ev {
-                    self.send_cmd(ClientCommand::Key(KeyEvent::UnicodeText { text }));
-                }
-            }
+            self.forward_input_events(ui, rect, hovered);
         } else {
             let plan = self.controller.current_video_plan(None, 2560, 1440).ok();
             let (audio_fmtp, audio_red) = self.controller.current_audio_sdp();
@@ -569,18 +977,21 @@ impl RemoteNovaDeskApp {
                         .clicked()
                     {
                         self.mode = AppMode::Client;
+                        self.persist_config();
                     }
                     if ui
                         .selectable_label(self.mode == AppMode::Host, "📡 Host (Share This PC)")
                         .clicked()
                     {
                         self.mode = AppMode::Host;
+                        self.persist_config();
                     }
                     if ui
                         .selectable_label(self.mode == AppMode::Both, "⇄ Client + Host (Both)")
                         .clicked()
                     {
                         self.mode = AppMode::Both;
+                        self.persist_config();
                     }
                 });
             });
@@ -650,6 +1061,19 @@ impl RemoteNovaDeskApp {
                 }
             }
 
+            if !self.host_monitors.is_empty() {
+                ui.label("Display to share:");
+                for (idx, m) in self.host_monitors.clone().iter().enumerate() {
+                    if ui
+                        .selectable_label(self.host_monitor_index == idx, m)
+                        .clicked()
+                    {
+                        self.host_monitor_index = idx;
+                        self.persist_config();
+                    }
+                }
+            }
+
             ui.label(format!("Key Protection: {}", self.protection_label));
             ui.label(format!("GPU: {}", self.gpu_summary));
             ui.label(format!("Encoders: {}", self.encoder_summary));
@@ -677,6 +1101,7 @@ impl RemoteNovaDeskApp {
             if !self.host_use_direct_lan {
                 ui.text_edit_singleline(&mut self.host_relay_ws_url);
             }
+            self.render_nat_section(ui);
 
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -752,6 +1177,7 @@ impl RemoteNovaDeskApp {
                                 al.allow(&t);
                             }
                         }
+                        self.persist_config();
                     }
                 }
             });
@@ -767,7 +1193,19 @@ impl RemoteNovaDeskApp {
             if let Some(ref h) = self.host_running {
                 let q = h.qos_snapshot();
                 ui.label(format!("State:   {}", q.status));
-                ui.label(format!("Capture: {}", q.capture_backend));
+                ui.label(format!(
+                    "Encoder: {} | Capture: {}",
+                    q.codec, q.capture_backend
+                ));
+                if q.secure_desktop_active {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(240, 175, 60),
+                        "⚠ Secure Desktop / UAC active (using GDI fallback; auto-recovering DXGI)",
+                    );
+                }
+                if q.relayed {
+                    ui.label("Transport: TURN relay");
+                }
                 ui.label(format!(
                     "Stream:  {}×{} @ {:.1} FPS | Frames sent: {} | Audio pkts: {}",
                     q.width, q.height, q.fps, q.frames_sent_or_recv, q.audio_packets
@@ -795,6 +1233,8 @@ impl eframe::App for RemoteNovaDeskApp {
                     let mut it = rest.splitn(2, '|');
                     self.otp_challenge_id = it.next().unwrap_or_default().to_string();
                     self.status_line = it.next().unwrap_or("OTP sent").to_string();
+                } else if let Some(nat) = msg.strip_prefix("NAT:") {
+                    self.nat_diag_result = nat.to_string();
                 } else {
                     self.status_line = msg;
                 }
@@ -833,9 +1273,13 @@ impl eframe::App for RemoteNovaDeskApp {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("RemoteNovaDesk");
                 ui.separator();
+                let prev_mode = self.mode;
                 ui.selectable_value(&mut self.mode, AppMode::Client, "Client");
                 ui.selectable_value(&mut self.mode, AppMode::Host, "Host");
                 ui.selectable_value(&mut self.mode, AppMode::Both, "Client + Host");
+                if self.mode != prev_mode {
+                    self.persist_config();
+                }
                 ui.separator();
 
                 if let Some(ref h) = self.active_session {
@@ -845,10 +1289,11 @@ impl eframe::App for RemoteNovaDeskApp {
                     } else {
                         egui::Color32::from_rgb(240, 185, 65)
                     };
+                    let relay_tag = if q.relayed { " · TURN" } else { "" };
                     ui.colored_label(
                         col,
                         format!(
-                            "● Client: {} | {}×{} @ {:.0} FPS | {} ms",
+                            "● Client: {} | {}×{} @ {:.0} FPS | {} ms{relay_tag}",
                             q.status, q.width, q.height, q.fps, q.rtt_ms
                         ),
                     );
@@ -902,16 +1347,17 @@ impl eframe::App for RemoteNovaDeskApp {
     }
 }
 
-fn parse_mode_arg(args: &[String]) -> AppMode {
+fn parse_mode_arg(args: &[String]) -> Option<AppMode> {
     let val = args
         .iter()
         .position(|a| a == "--mode")
         .and_then(|i| args.get(i + 1))
-        .map(|s| s.to_ascii_lowercase());
-    match val.as_deref() {
-        Some("host") => AppMode::Host,
-        Some("both") => AppMode::Both,
-        _ => AppMode::Client,
+        .map(|s| s.to_ascii_lowercase())?;
+    match val.as_str() {
+        "host" => Some(AppMode::Host),
+        "both" => Some(AppMode::Both),
+        "client" => Some(AppMode::Client),
+        _ => None,
     }
 }
 
@@ -949,13 +1395,13 @@ fn main() -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_secs(5));
             let q = h.qos_snapshot();
             println!(
-                "[host] {} | {}x{} @ {:.1}fps",
-                q.status, q.width, q.height, q.fps
+                "[host] {} | enc={} | {}x{} @ {:.1}fps",
+                q.status, q.codec, q.width, q.height, q.fps
             );
         }
     }
 
-    let initial_mode = parse_mode_arg(&args);
+    let mode_override = parse_mode_arg(&args);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 780.0])
@@ -965,7 +1411,7 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "RemoteNovaDesk",
         options,
-        Box::new(move |_cc| Ok(Box::new(RemoteNovaDeskApp::new(initial_mode)))),
+        Box::new(move |_cc| Ok(Box::new(RemoteNovaDeskApp::new(mode_override)))),
     )
     .map_err(|e| anyhow::anyhow!("eframe failed: {e}"))
 }

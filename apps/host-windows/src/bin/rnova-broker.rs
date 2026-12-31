@@ -42,6 +42,12 @@ fn print_usage() {
     println!(
         "  rnova-broker --export-diag <path.json>      Export zero-telemetry diagnostic bundle"
     );
+    println!(
+        "  rnova-broker --install-service [opts]       Register RemoteNovaDeskHost Windows service (Admin)"
+    );
+    println!(
+        "  rnova-broker --uninstall-service            Remove RemoteNovaDeskHost Windows service (Admin)"
+    );
 }
 
 fn load_signer() -> Box<dyn IdentitySigner> {
@@ -185,6 +191,83 @@ fn main() -> anyhow::Result<()> {
                 "Exported sanitized diagnostic bundle to {}",
                 out_path.display()
             );
+        }
+        "--install-service" => {
+            #[cfg(windows)]
+            {
+                let exe_dir = std::env::current_exe()?
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let bin_path = exe_dir.join("RemoteNovaDesk.exe");
+                let port = args
+                    .iter()
+                    .position(|a| a == "--direct-port")
+                    .and_then(|i| args.get(i + 1))
+                    .map(|s| s.as_str())
+                    .unwrap_or("48200");
+                let relay_arg = args
+                    .iter()
+                    .position(|a| a == "--relay")
+                    .and_then(|i| args.get(i + 1))
+                    .map(|r| format!(" --relay \"{r}\""))
+                    .unwrap_or_default();
+                let svc_cmd = format!(
+                    "\"{}\" --host-headless --direct-port {port}{relay_arg}",
+                    bin_path.display()
+                );
+                let status = std::process::Command::new("sc.exe")
+                    .args([
+                        "create",
+                        "RemoteNovaDeskHost",
+                        "binPath=",
+                        &svc_cmd,
+                        "start=",
+                        "auto",
+                        "DisplayName=",
+                        "RemoteNovaDesk Host Service",
+                    ])
+                    .status()?;
+                if !status.success() {
+                    anyhow::bail!("sc.exe create failed (run from elevated Administrator prompt)");
+                }
+                let _ = std::process::Command::new("sc.exe")
+                    .args([
+                        "failure",
+                        "RemoteNovaDeskHost",
+                        "reset=",
+                        "60",
+                        "actions=",
+                        "restart/5000/restart/15000/restart/30000",
+                    ])
+                    .status();
+                println!(
+                    "Registered Windows service 'RemoteNovaDeskHost' (auto-start + recovery)."
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                anyhow::bail!("--install-service is only supported on Windows");
+            }
+        }
+        "--uninstall-service" => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("sc.exe")
+                    .args(["stop", "RemoteNovaDeskHost"])
+                    .status();
+                let status = std::process::Command::new("sc.exe")
+                    .args(["delete", "RemoteNovaDeskHost"])
+                    .status()?;
+                if !status.success() {
+                    anyhow::bail!("sc.exe delete failed (run from elevated Administrator prompt)");
+                }
+                println!("Removed Windows service 'RemoteNovaDeskHost'.");
+            }
+            #[cfg(not(windows))]
+            {
+                anyhow::bail!("--uninstall-service is only supported on Windows");
+            }
         }
         _ => print_usage(),
     }

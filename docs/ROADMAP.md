@@ -1,6 +1,6 @@
 # RemoteNovaDesk — Project Roadmap
 
-> **Current Stage:** **`v1.0.0` Release** — Unified single-file **`RemoteNovaDesk.exe`** (choose **Client**, **Host**, or **Client + Host** inside the app, plus `--host-headless`), full live media stack (DXGI+GDI capture, OpenH264 + Split-Chroma 4:4:4, pure-Rust Opus + WASAPI, WebRTC H.264/Opus RTP), SMTP/SMS OTP + Assist routing, Web PWA (`Noise_NN_25519_ChaChaPoly_SHA256` + CBOR), Android Compose + `jni` bridge, Inno Setup installer, and automated GitHub Releases (`SHA256SUMS.txt`).
+> **Current Stage:** **`v1.1.0` Release** — Windows Hardware Media Foundation H.264 encoding (AMD/NVIDIA/Intel MFT + OpenH264 fallback), multi-monitor DXGI + Secure Desktop auto-recovery, pure-Rust RFC 5766 BYO-TURN client + Two-STUN diagnostics, full native Android `librnova_core.so` ARM64 JNI streaming into `MediaCodec KEY_LOW_LATENCY=1`, full end-to-end Web PWA Noise+SIGMA + WebRTC, complete desktop scancodes/mouse drag/persistent `config.json`, and optional `RemoteNovaDeskHost` Windows background service.
 
 ---
 

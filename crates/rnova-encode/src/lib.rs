@@ -3,6 +3,9 @@
 //! live H.264 encode/decode (`openh264` BSD-2-Clause), HLSL/WGSL Split-Chroma 4:4:4 shaders,
 //! open `quirks.toml` engine, and 3-tier 4:4:4 negotiation.
 
+#[cfg(windows)]
+pub mod mf_hw;
+
 use regex::Regex;
 use rnova_proto::{ChromaMode, PresetId, PresetSpec, StreamOverride, VideoCodec};
 use serde::{Deserialize, Serialize};
@@ -36,11 +39,18 @@ pub struct DecodedRgbaFrame {
     pub rgba: Vec<u8>,
 }
 
-/// Live H.264 encoder (uses OpenH264 BSD-2-Clause software engine with live zero-teardown
-/// preset/bitrate/FPS/resolution reconfiguration and forced IDR keyframes).
+enum EncoderBackend {
+    #[cfg(windows)]
+    HwMf(mf_hw::MfHwH264Encoder),
+    #[cfg(feature = "software-codec")]
+    SwOpenH264(Box<openh264::encoder::Encoder>),
+}
+
+/// Live H.264 encoder: prefers Windows Hardware Media Foundation MFT (NVENC / AMF / Intel QSV)
+/// and falls back seamlessly to OpenH264 (BSD-2-Clause) on non-Windows or headless GPU-less hosts.
 #[cfg(feature = "software-codec")]
 pub struct LiveVideoEncoder {
-    encoder: openh264::encoder::Encoder,
+    backend: EncoderBackend,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -50,7 +60,7 @@ pub struct LiveVideoEncoder {
 
 #[cfg(feature = "software-codec")]
 impl LiveVideoEncoder {
-    fn build_encoder(
+    fn build_sw_encoder(
         fps: u32,
         bitrate_kbps: u32,
     ) -> Result<openh264::encoder::Encoder, EncodeError> {
@@ -75,18 +85,58 @@ impl LiveVideoEncoder {
             .map_err(|e| EncodeError::Codec(e.to_string()))
     }
 
+    fn build_backend(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+    ) -> Result<EncoderBackend, EncodeError> {
+        #[cfg(windows)]
+        {
+            let force_sw = std::env::var("RNOVA_FORCE_SW_ENCODE").as_deref() == Ok("1");
+            if !force_sw && width >= 320 && height >= 180 {
+                if let Ok(hw) = mf_hw::MfHwH264Encoder::new(width, height, fps, bitrate_kbps) {
+                    return Ok(EncoderBackend::HwMf(hw));
+                }
+            }
+        }
+        Ok(EncoderBackend::SwOpenH264(Box::new(
+            Self::build_sw_encoder(fps, bitrate_kbps)?,
+        )))
+    }
+
     pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self, EncodeError> {
         let w = (width & !1).max(2);
         let h = (height & !1).max(2);
-        let encoder = Self::build_encoder(fps, bitrate_kbps)?;
+        let fps = fps.max(1);
+        let kbps = bitrate_kbps.max(250);
+        let backend = Self::build_backend(w, h, fps, kbps)?;
         Ok(Self {
-            encoder,
+            backend,
             width: w,
             height: h,
-            fps: fps.max(1),
-            bitrate_kbps: bitrate_kbps.max(250),
+            fps,
+            bitrate_kbps: kbps,
             force_idr: true,
         })
+    }
+
+    pub fn backend_name(&self) -> String {
+        match &self.backend {
+            #[cfg(windows)]
+            EncoderBackend::HwMf(hw) => format!("HW: {}", hw.name),
+            #[cfg(feature = "software-codec")]
+            EncoderBackend::SwOpenH264(_) => "SW: OpenH264".into(),
+        }
+    }
+
+    pub fn is_hardware(&self) -> bool {
+        match &self.backend {
+            #[cfg(windows)]
+            EncoderBackend::HwMf(_) => true,
+            #[cfg(feature = "software-codec")]
+            EncoderBackend::SwOpenH264(_) => false,
+        }
     }
 
     pub fn reconfigure(
@@ -100,8 +150,16 @@ impl LiveVideoEncoder {
         let h = (height & !1).max(2);
         let fps = fps.max(1);
         let kbps = bitrate_kbps.max(250);
+        if w == self.width && h == self.height && fps == self.fps && kbps != self.bitrate_kbps {
+            #[cfg(windows)]
+            if let EncoderBackend::HwMf(ref mut hw) = self.backend {
+                hw.set_bitrate(kbps);
+                self.bitrate_kbps = kbps;
+                return Ok(());
+            }
+        }
         if w != self.width || h != self.height || fps != self.fps || kbps != self.bitrate_kbps {
-            self.encoder = Self::build_encoder(fps, kbps)?;
+            self.backend = Self::build_backend(w, h, fps, kbps)?;
             self.width = w;
             self.height = h;
             self.fps = fps;
@@ -113,7 +171,12 @@ impl LiveVideoEncoder {
 
     pub fn force_keyframe(&mut self) {
         self.force_idr = true;
-        self.encoder.force_intra_frame();
+        match &mut self.backend {
+            #[cfg(windows)]
+            EncoderBackend::HwMf(hw) => hw.force_keyframe(),
+            #[cfg(feature = "software-codec")]
+            EncoderBackend::SwOpenH264(sw) => sw.force_intra_frame(),
+        }
     }
 
     pub fn encode_bgra(
@@ -141,18 +204,49 @@ impl LiveVideoEncoder {
         if enc_w != self.width || enc_h != self.height {
             self.reconfigure(enc_w, enc_h, self.fps, self.bitrate_kbps)?;
         }
+
+        let want_idr = self.force_idr;
+        self.force_idr = false;
+
+        match &mut self.backend {
+            #[cfg(windows)]
+            EncoderBackend::HwMf(hw) => {
+                let nv12 = rnova_capture::bgra_to_nv12(&packed, enc_w, enc_h);
+                match hw.encode_nv12(&nv12, want_idr) {
+                    Ok((nalus, is_keyframe)) => {
+                        return Ok(EncodedVideoFrame {
+                            width: enc_w,
+                            height: enc_h,
+                            is_keyframe,
+                            split_chroma_444,
+                            nalus,
+                        });
+                    }
+                    Err(_) => {
+                        // Transparent fallback to OpenH264 if HW driver resets mid-session
+                        self.backend = EncoderBackend::SwOpenH264(Box::new(
+                            Self::build_sw_encoder(self.fps, self.bitrate_kbps)?,
+                        ));
+                    }
+                }
+            }
+            #[cfg(feature = "software-codec")]
+            EncoderBackend::SwOpenH264(_) => {}
+        }
+
+        let EncoderBackend::SwOpenH264(ref mut sw) = self.backend else {
+            unreachable!();
+        };
         let i420 = rnova_capture::bgra_to_i420(&packed, enc_w, enc_h);
         let yuv = YUVSlices::new(
             (&i420.y, &i420.u, &i420.v),
             (i420.width, i420.height),
             (i420.width, i420.width / 2, i420.width / 2),
         );
-        if self.force_idr {
-            self.encoder.force_intra_frame();
-            self.force_idr = false;
+        if want_idr {
+            sw.force_intra_frame();
         }
-        let bs = self
-            .encoder
+        let bs = sw
             .encode(&yuv)
             .map_err(|e| EncodeError::Codec(e.to_string()))?;
         let is_keyframe = matches!(bs.frame_type(), FrameType::IDR | FrameType::I);
@@ -595,5 +689,24 @@ mod tests {
         assert!(pkt_sc.is_keyframe);
         let decoded_sc = dec.decode_annex_b(&pkt_sc.nalus, true).unwrap().unwrap();
         assert_eq!((decoded_sc.width, decoded_sc.height), (128, 64));
+    }
+
+    #[cfg(feature = "software-codec")]
+    #[test]
+    fn live_hd_h264_prefers_hardware_with_sw_fallback() {
+        let mut cap = rnova_capture::SyntheticCapture::new(640, 360);
+        let mut enc = LiveVideoEncoder::new(640, 360, 60, 6_000).unwrap();
+        let mut dec = LiveVideoDecoder::new().unwrap();
+        let backend = enc.backend_name();
+        assert!(!backend.is_empty());
+        let bgra = cap.next_frame().bgra_cpu.unwrap();
+        let pkt = enc.encode_bgra(&bgra, 640, 360, false).unwrap();
+        assert!(!pkt.nalus.is_empty());
+        let decoded = dec.decode_annex_b(&pkt.nalus, false).unwrap().unwrap();
+        assert_eq!((decoded.width, decoded.height), (640, 360));
+        println!(
+            "Active HD H.264 encoder backend: {backend} (hw={})",
+            enc.is_hardware()
+        );
     }
 }

@@ -11,8 +11,10 @@ repository.workspace = true
 rnova-proto.workspace = true
 thiserror.workspace = true
 serde.workspace = true
-arboard.workspace = true
 blake3.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

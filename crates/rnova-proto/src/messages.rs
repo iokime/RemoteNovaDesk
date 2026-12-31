@@ -380,6 +380,16 @@ pub enum ControlMsg {
     RemoteAssistConsent {
         mode: RemoteAssistConsentMode,
     },
+    SelectMonitor {
+        index: u32,
+    },
+    MonitorList {
+        monitors: Vec<String>,
+        active_index: u32,
+    },
+    SecureDesktopNotice {
+        active: bool,
+    },
     QosStats {
         rtt_ms: u32,
         bitrate_kbps: u32,

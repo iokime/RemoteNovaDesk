@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/iokime/RemoteNovaDesk"
@@ -77,14 +77,14 @@ subtle = "2.6"
 winresource = "0.1"
 
 # Internal crates
-rnova-proto = { path = "crates/rnova-proto", version = "1.0.0" }
-rnova-crypto = { path = "crates/rnova-crypto", version = "1.0.0" }
-rnova-webrtc = { path = "crates/rnova-webrtc", version = "1.0.0" }
-rnova-capture = { path = "crates/rnova-capture", version = "1.0.0" }
-rnova-encode = { path = "crates/rnova-encode", version = "1.0.0" }
-rnova-audio = { path = "crates/rnova-audio", version = "1.0.0" }
-rnova-input = { path = "crates/rnova-input", version = "1.0.0" }
-rnova-core = { path = "crates/rnova-core", version = "1.0.0" }
+rnova-proto = { path = "crates/rnova-proto", version = "1.1.0" }
+rnova-crypto = { path = "crates/rnova-crypto", version = "1.1.0" }
+rnova-webrtc = { path = "crates/rnova-webrtc", version = "1.1.0" }
+rnova-capture = { path = "crates/rnova-capture", version = "1.1.0" }
+rnova-encode = { path = "crates/rnova-encode", version = "1.1.0" }
+rnova-audio = { path = "crates/rnova-audio", version = "1.1.0" }
+rnova-input = { path = "crates/rnova-input", version = "1.1.0" }
+rnova-core = { path = "crates/rnova-core", version = "1.1.0" }
 
 # Clean, AV-friendly release profile (no UPX/packers/obfuscation)
 [profile.release]

@@ -19,8 +19,14 @@ import { decodeCborStrict, encodeCbor } from "../src/crypto/cbor";
 import {
   NoiseSymmetricState,
   computeDcConfirmTag,
+  deviceIdFromPubkey,
   generateNoiseEphemeral,
+  isP256LowS,
+  normalizeP256LowS,
+  uncompressP256Point,
 } from "../src/crypto/noiseSigma";
+import { domCodeToWindowsScancode } from "../src/input/inputManager";
+import { p256 } from "@noble/curves/p256";
 
 describe("SDP pinning & MITM protection", () => {
   const fpHex = "AA".repeat(32);
@@ -123,5 +129,37 @@ describe("Canonical CBOR & Noise_NN_25519_ChaChaPoly_SHA256", () => {
 
     const tag = computeDcConfirmTag(alice.h, 1, new Uint8Array(32).fill(1), new Uint8Array(32).fill(2));
     expect(tag.length).toBe(32);
+  });
+
+  it("derives 16B BLAKE3 device ID, normalizes P-256 low-S, and maps DOM scancodes", () => {
+    const priv = p256.utils.randomPrivateKey();
+    const pubCompressed = p256.getPublicKey(priv, true);
+    const pubUncompressed = uncompressP256Point(pubCompressed);
+    expect(pubUncompressed.length).toBe(65);
+    expect(pubUncompressed[0]).toBe(0x04);
+    expect(deviceIdFromPubkey(pubCompressed).length).toBe(16);
+
+    // High-S signature gets normalized to canonical low-S
+    const highS = new Uint8Array(64);
+    highS.fill(0xff, 32, 64);
+    highS[32] = 0xff;
+    expect(isP256LowS(highS)).toBe(false);
+    // Use valid range n - 1
+    const nMinus1 = new Uint8Array([
+      0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84,
+      0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x50,
+    ]);
+    const sig = new Uint8Array(64);
+    sig.set(nMinus1, 32);
+    const norm = normalizeP256LowS(sig);
+    expect(isP256LowS(norm)).toBe(true);
+    expect(norm[63]).toBe(1);
+
+    expect(domCodeToWindowsScancode("KeyA")).toEqual({ code: 0x1e, extended: false });
+    expect(domCodeToWindowsScancode("ArrowUp")).toEqual({ code: 0x48, extended: true });
+    expect(domCodeToWindowsScancode("AltRight")).toEqual({ code: 0x38, extended: true });
+    expect(domCodeToWindowsScancode("UnknownKey")).toBeNull();
   });
 });

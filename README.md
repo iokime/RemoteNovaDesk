@@ -8,7 +8,7 @@
 
 **RemoteNovaDesk** is an open-source, commercially permissive (**Apache-2.0**), zero-trust peer-to-peer remote desktop designed to unite **ultra-low-latency gaming (up to 1080p@144 / 4K@120 HDR)** and **razor-sharp office productivity (4:4:4 chroma + smart VFR)** across **Windows Host → Windows / Android / Web Browser** — supporting both **Direct LAN (zero VPS)** and a **tiny, untrusted €4/month VPS** that never sees decrypted media, input, or private keys.
 
-## Downloads (`v1.0.0`)
+## Downloads (`v1.1.0`)
 
 Grab ready-to-run artifacts from **[GitHub Releases](https://github.com/iokime/RemoteNovaDesk/releases/latest)** (verified with `SHA256SUMS.txt`):
 
@@ -34,19 +34,19 @@ sha256sum -c SHA256SUMS.txt
 
 ---
 
-## Repository Structure (`v1.0.0`)
+## Repository Structure (`v1.1.0`)
 
 ```text
 RemoteNovaDesk/
 ├── crates/
 │   ├── rnova-proto/        # Canonical CBOR (ciborium), 5 presets, binary input-rt codec, path sanitizer
 │   ├── rnova-crypto/       # ECDSA P-256 (TPM 2.0 CNG + SW), Noise+SIGMA, SDP pinning, COSE_Sign1 PKI/CRL, Vault, BLAKE3 audit
-│   ├── rnova-webrtc/       # Sans-I/O str0m + dimpl (pure-Rust crypto), RFC 8489 STUN, TURN REST HMAC, P2P loopback
-│   ├── rnova-capture/      # Windows DXGI DuplicateOutput + GDI fallback, BGRA/I420/Split-Chroma 4:4:4, VFR pacer
-│   ├── rnova-encode/       # Runtime DLL probes (NVENC/AMF/oneVPL), live OpenH264 (BSD-2-Clause) encode/decode, quirks.toml
+│   ├── rnova-webrtc/       # Sans-I/O str0m + dimpl (pure-Rust crypto), RFC 8489 STUN, RFC 5766 BYO-TURN client, P2P loopback
+│   ├── rnova-capture/      # Windows DXGI DuplicateOutput (multi-monitor + Secure Desktop recovery) + GDI fallback, BGRA/NV12/I420/Split-Chroma 4:4:4, VFR pacer
+│   ├── rnova-encode/       # Windows Media Foundation HW H.264 (NVENC/AMF/QSV) + OpenH264 fallback, DLL probes, quirks.toml
 │   ├── rnova-audio/        # Live pure-Rust Opus (opus-pure BSD-3-Clause), WASAPI loopback/playback, RFC 2198 Audio RED
 │   ├── rnova-input/        # Polish AltGr filter, MouseCoalescer, WOL, PortMap allowlist, Clipboard, Privacy Curtain, SendInput
-│   └── rnova-core/         # Live async HostSessionEngine + ClientSessionEngine + AccountClient + optional Android JNI
+│   └── rnova-core/         # Live async HostSessionEngine + ClientSessionEngine + AccountClient + full Android JNI bridge
 ├── server/
 │   ├── signaling/          # rnova-signal (axum 0.8 + STUN + SQLite WAL + SMTP lettre Email OTP + signed SMS webhook + Assist routing)
 │   └── deploy/             # €4/mo VPS Docker Compose + Caddy + optional coturn profile

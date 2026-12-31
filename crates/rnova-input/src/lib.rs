@@ -191,26 +191,41 @@ pub struct ClipboardBridge {
 impl ClipboardBridge {
     /// Returns `Some(text)` if the local clipboard changed since the last poll/set.
     pub fn poll_text_change(&mut self) -> Option<String> {
-        let mut cb = arboard::Clipboard::new().ok()?;
-        let text = cb.get_text().ok()?;
-        if text.is_empty() {
-            return None;
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut cb = arboard::Clipboard::new().ok()?;
+            let text = cb.get_text().ok()?;
+            if text.is_empty() {
+                return None;
+            }
+            let h = *blake3::hash(text.as_bytes()).as_bytes();
+            if self.last_hash == Some(h) {
+                return None;
+            }
+            self.last_hash = Some(h);
+            Some(text)
         }
-        let h = *blake3::hash(text.as_bytes()).as_bytes();
-        if self.last_hash == Some(h) {
-            return None;
+        #[cfg(target_os = "android")]
+        {
+            let _ = &mut self.last_hash;
+            None
         }
-        self.last_hash = Some(h);
-        Some(text)
     }
 
     /// Write remote clipboard text locally without triggering an echo loop.
     pub fn set_text(&mut self, text: &str) -> bool {
         let h = *blake3::hash(text.as_bytes()).as_bytes();
         self.last_hash = Some(h);
-        arboard::Clipboard::new()
-            .and_then(|mut cb| cb.set_text(text))
-            .is_ok()
+        #[cfg(not(target_os = "android"))]
+        {
+            arboard::Clipboard::new()
+                .and_then(|mut cb| cb.set_text(text))
+                .is_ok()
+        }
+        #[cfg(target_os = "android")]
+        {
+            false
+        }
     }
 }
 
