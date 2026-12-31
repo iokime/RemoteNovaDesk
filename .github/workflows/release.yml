@@ -108,7 +108,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      - uses: taiki-e/install-action@cargo-ndk
+      - name: Install cargo-ndk
+        continue-on-error: true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - name: Build native Android JNI library (best-effort arm64-v8a)
         id: ndk
         continue-on-error: true
