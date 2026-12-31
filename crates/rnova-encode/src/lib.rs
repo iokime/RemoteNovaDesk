@@ -100,6 +100,8 @@ impl LiveVideoEncoder {
                 }
             }
         }
+        #[cfg(not(windows))]
+        let _ = (width, height);
         Ok(EncoderBackend::SwOpenH264(Box::new(
             Self::build_sw_encoder(fps, bitrate_kbps)?,
         )))
@@ -150,8 +152,8 @@ impl LiveVideoEncoder {
         let h = (height & !1).max(2);
         let fps = fps.max(1);
         let kbps = bitrate_kbps.max(250);
+        #[cfg(windows)]
         if w == self.width && h == self.height && fps == self.fps && kbps != self.bitrate_kbps {
-            #[cfg(windows)]
             if let EncoderBackend::HwMf(ref mut hw) = self.backend {
                 hw.set_bitrate(kbps);
                 self.bitrate_kbps = kbps;
@@ -208,41 +210,41 @@ impl LiveVideoEncoder {
         let want_idr = self.force_idr;
         self.force_idr = false;
 
-        match &mut self.backend {
-            #[cfg(windows)]
-            EncoderBackend::HwMf(hw) => {
-                let nv12 = rnova_capture::bgra_to_nv12(&packed, enc_w, enc_h);
-                match hw.encode_nv12(&nv12, want_idr) {
-                    Ok((nalus, is_keyframe)) => {
-                        return Ok(EncodedVideoFrame {
-                            width: enc_w,
-                            height: enc_h,
-                            is_keyframe,
-                            split_chroma_444,
-                            nalus,
-                        });
-                    }
-                    Err(_) => {
-                        // Transparent fallback to OpenH264 if HW driver resets mid-session
-                        self.backend = EncoderBackend::SwOpenH264(Box::new(
-                            Self::build_sw_encoder(self.fps, self.bitrate_kbps)?,
-                        ));
-                    }
+        #[cfg(windows)]
+        if let EncoderBackend::HwMf(ref mut hw) = self.backend {
+            let nv12 = rnova_capture::bgra_to_nv12(&packed, enc_w, enc_h);
+            match hw.encode_nv12(&nv12, want_idr) {
+                Ok((nalus, is_keyframe)) => {
+                    return Ok(EncodedVideoFrame {
+                        width: enc_w,
+                        height: enc_h,
+                        is_keyframe,
+                        split_chroma_444,
+                        nalus,
+                    });
+                }
+                Err(_) => {
+                    // Transparent fallback to OpenH264 if HW driver resets mid-session
+                    self.backend = EncoderBackend::SwOpenH264(Box::new(Self::build_sw_encoder(
+                        self.fps,
+                        self.bitrate_kbps,
+                    )?));
                 }
             }
-            #[cfg(feature = "software-codec")]
-            EncoderBackend::SwOpenH264(_) => {}
         }
 
-        let EncoderBackend::SwOpenH264(ref mut sw) = self.backend else {
-            unreachable!();
-        };
         let i420 = rnova_capture::bgra_to_i420(&packed, enc_w, enc_h);
         let yuv = YUVSlices::new(
             (&i420.y, &i420.u, &i420.v),
             (i420.width, i420.height),
             (i420.width, i420.width / 2, i420.width / 2),
         );
+        #[allow(unreachable_patterns)]
+        let sw = match &mut self.backend {
+            #[cfg(feature = "software-codec")]
+            EncoderBackend::SwOpenH264(sw) => sw,
+            _ => return Err(EncodeError::Codec("software encoder unavailable".into())),
+        };
         if want_idr {
             sw.force_intra_frame();
         }
