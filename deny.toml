@@ -45,7 +45,7 @@ multiple-versions = "warn"
 wildcards = "deny"
 deny = [
     # Explicitly forbid vulnerable snow versions (RUSTSEC-2026-0626: CipherState rollback bug)
-    { crate = "snow", wrappers = [], version = "<0.10.2" },
+    { crate = "snow@<0.10.2", reason = "RUSTSEC-2026-0626: CipherState rollback bug" },
 ]
 
 [sources]
