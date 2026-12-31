@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Optional hardened coturn configuration (BSD-3-Clause)
+# Copy to turnserver.conf (gitignored) and replace placeholders before starting `--profile turn`.
+
+listening-port=3478
+tls-listening-port=443
+fingerprint
+lt-cred-mech
+
+# Time-limited REST credentials issued by rnova-signal ONLY after Stage-1 P2P fails
+use-auth-secret
+static-auth-secret=REPLACE_WITH_256_BIT_RANDOM_HEX
+realm=turn.example.com
+
+# Hard bandwidth & allocation caps (prevents runaway VPS egress bills)
+# max-bps is in BYTES/sec: 500000 = 4 Mbps cap per session
+max-bps=500000
+user-quota=2
+total-quota=50
+
+# Zero logs of peer payloads / minimal exposure
+no-cli
+no-stdout-log
+no-multicast-peers
+no-loopback-peers
+
+# Critical SSRF mitigation: block relay access to private/loopback/link-local ranges
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+# Optional TLS certs for TURNS:443 (corporate firewall bypass)
+# cert=/etc/letsencrypt/live/turn.example.com/fullchain.pem
+# pkey=/etc/letsencrypt/live/turn.example.com/privkey.pem

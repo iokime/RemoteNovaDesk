@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Hygiene and Clean-Room Guard
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-check:
+    name: Clean-Room, Governance & YAML Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify required governance & legal files exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=(
+            "LICENSE"
+            "NOTICE"
+            "README.md"
+            "SECURITY.md"
+            "CLEAN_ROOM.md"
+            "CONTRIBUTING.md"
+            "CODE_OF_CONDUCT.md"
+            "THIRD_PARTY_NOTICES.md"
+            ".gitignore"
+            "deny.toml"
+          )
+          for f in "${required[@]}"; do
+            if [[ ! -s "$f" ]]; then
+              echo "::error::Missing or empty required file: $f"
+              exit 1
+            fi
+          done
+          echo "All required governance files verified."
+
+      - name: Reject forbidden filenames & committed binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad_files=$(git ls-files | grep -iE '(\.exe$|\.dll$|\.sys$|\.inf$|\.cat$|\.cer$|\.pfx$|\.p12$|\.so$|\.dylib$|\.apk$|\.aab$|SPECYFIKACJA|NovaDesk-2\.)' || true)
+          if [[ -n "$bad_files" ]]; then
+            echo "::error::Forbidden binary or clean-room excluded file(s) tracked in git:"
+            echo "$bad_files"
+            exit 1
+          fi
+          echo "No forbidden filenames or binaries detected."
+
+      - name: Scan tracked text files for clean-room leak markers
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Construct pattern via concatenation so self-checks never match unexpectedly;
+          # still exclude this workflow file explicitly.
+          p1="Gear""UP"
+          p2="gui""nfra"
+          p3="PELNA-SPEC""YFIKACJA"
+          p4="NovaDesk""Server"
+          p5="novadesk""mgr"
+          p6="SDIdd""Driver"
+          p7="sdv""audio"
+          p8="sdv""hid"
+          pattern="(${p1}|${p2}|${p3}|${p4}|${p5}|${p6}|${p7}|${p8})"
+          hits=$(git grep -n -i -E "$pattern" -- . ':!.github/workflows/hygiene-and-clean-room.yml' || true)
+          if [[ -n "$hits" ]]; then
+            echo "::error::Clean-room violation marker(s) detected:"
+            echo "$hits"
+            exit 1
+          fi
+          echo "Clean-room content scan passed with 0 hits."
+
+      - name: Validate YAML syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, sys
+          import yaml
+
+          files = list(pathlib.Path(".github").rglob("*.yml")) + \
+                  list(pathlib.Path(".github").rglob("*.yaml")) + \
+                  [pathlib.Path("server/deploy/docker-compose.yml")]
+          for path in sorted(files):
+              if not path.exists():
+                  continue
+              with path.open("r", encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+              print(f"OK: {path}")
+          PY

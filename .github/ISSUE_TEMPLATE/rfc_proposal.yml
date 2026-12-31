@@ -1,0 +1,22 @@
+name: RFC Proposal
+description: Propose a protocol, crypto, architecture, or wire-format RFC
+title: "[RFC]: "
+labels: ["rfc"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        See [docs/rfcs/README.md](../docs/rfcs/README.md) for the RFC lifecycle.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security, Licensing & Clean-Room Impact
+      description: Note threat-model implications, new dependencies + SPDX licenses, and confirm clean-room sources.
+    validations:
+      required: true

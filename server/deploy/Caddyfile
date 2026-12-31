@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Replace with your signaling domain (NEVER serve the Web PWA from this untrusted VPS!)
+signal.example.com {
+    reverse_proxy signal:8080 {
+        flush_interval -1
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        -Server
+    }
+}

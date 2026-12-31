@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a bug in RemoteNovaDesk documentation, tooling, or code
+title: "[bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For **security vulnerabilities**, do NOT open a public issue — follow [SECURITY.md](../SECURITY.md).
+  - type: input
+    id: component
+    attributes:
+      label: Component / Document
+      placeholder: e.g., docs/security/threat-model.md, rnova-signal, Web PWA
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear description of the problem and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: 1. ... 2. ...
+  - type: input
+    id: env
+    attributes:
+      label: Environment (OS / GPU / Browser / Android)
+      placeholder: e.g., Windows 11 24H2 / RTX 4070 / Chrome 136

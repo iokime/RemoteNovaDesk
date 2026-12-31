@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest a capability or enhancement for RemoteNovaDesk
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What problem does this solve (gaming, office, multi-PC fleet, security)?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired behavior and any tradeoffs.
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraint Check
+      options:
+        - label: Compatible with Apache-2.0 (no GPL/AGPL dependencies required)
+        - label: Preserves untrusted-VPS zero-trust E2EE model

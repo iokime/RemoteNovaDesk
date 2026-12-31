@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# RemoteNovaDesk — €4/mo VPS Self-Host Blueprint (1 vCPU / 1 GB RAM)
+# NOTE: Phase 0 blueprint — `ghcr.io/iokime/remotenovadesk-signal` will be published in Phase 1.
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+
+  signal:
+    image: ghcr.io/iokime/remotenovadesk-signal:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    environment:
+      - BIND_HTTP=0.0.0.0:8080
+      - BIND_STUN_V4=0.0.0.0:3478
+      - BIND_STUN_V6=[::]:3478
+      - MAX_CONNECTIONS=20000
+      - TRUSTED_PROXY_CIDR=172.16.0.0/12
+      # Optional emergency TURN shared secret (omit for strict P2P only):
+      # - TURN_SECRET=${TURN_SECRET}
+    ports:
+      - "3478:3478/udp"
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+
+  # Optional emergency TURN relay — enable with:
+  #   docker compose --profile turn up -d
+  coturn:
+    profiles:
+      - turn
+    image: coturn/coturn:alpine
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+
+volumes:
+  caddy_data: {}
