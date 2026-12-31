@@ -81,6 +81,7 @@ async fn run_serve(ws_url: &str) -> anyhow::Result<()> {
             timestamp_unix: ts,
             signature_hex: hex::encode(sig),
             pow_nonce: None,
+            assist_room_id: None,
         },
     )
     .await?;

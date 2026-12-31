@@ -112,6 +112,9 @@ pub enum SignalingMsg {
         signature_hex: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pow_nonce: Option<u64>,
+        /// Optional ephemeral Remote Assist room code (e.g. `XXXX-XXXX`) routed to this host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assist_room_id: Option<String>,
     },
     HostRegistered {
         host_id: String,

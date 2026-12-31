@@ -70,9 +70,18 @@ async fn main() -> anyhow::Result<()> {
         google_redirect_uri: std::env::var("GOOGLE_REDIRECT_URI")
             .ok()
             .filter(|s| !s.is_empty()),
+        smtp_url: std::env::var("SMTP_URL").ok().filter(|s| !s.is_empty()),
+        smtp_from: std::env::var("SMTP_FROM").ok().filter(|s| !s.is_empty()),
         sms_webhook_url: std::env::var("SMS_WEBHOOK_URL")
             .ok()
             .filter(|s| !s.is_empty()),
+        sms_webhook_secret: std::env::var("SMS_WEBHOOK_SECRET")
+            .ok()
+            .filter(|s| !s.is_empty()),
+        otp_rate_limit_per_min: std::env::var("OTP_RATE_LIMIT_PER_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10),
     };
 
     // Spawn embedded RFC 8489 STUN responder

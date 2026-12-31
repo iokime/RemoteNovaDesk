@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
+name = "rnova-host"
+path = "src/bin/rnova-host.rs"
+
+[[bin]]
 name = "rnova-probe"
 path = "src/bin/rnova-probe.rs"
 
@@ -25,6 +29,7 @@ path = "src/bin/rnova-desktop.rs"
 
 [dependencies]
 rnova-proto.workspace = true
+rnova-core.workspace = true
 rnova-crypto.workspace = true
 rnova-webrtc.workspace = true
 rnova-capture.workspace = true
@@ -37,9 +42,10 @@ serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 anyhow.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
+chrono.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 str0m.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }

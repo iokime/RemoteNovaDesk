@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/iokime/RemoteNovaDesk"
@@ -48,6 +48,15 @@ str0m = { version = "0.26", default-features = false, features = ["rust-crypto"]
 str0m-rust-crypto = "0.7"
 if-addrs = "0.13"
 
+# Codecs, email & OS utilities (100% permissive: BSD-2-Clause / BSD-3-Clause / MIT / Apache-2.0)
+openh264 = "0.9.10"
+opus-pure = "0.2.7"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls-tls", "builder", "hostname"] }
+arboard = "3"
+jni = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
 # Cryptography (100% permissive pure-Rust; zero NASM/Perl dependency)
 snow = { version = "0.10.3", default-features = false, features = ["default-resolver-crypto", "std"] }
 p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8", "sha256", "std"] }
@@ -66,11 +75,11 @@ zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.6"
 
 # Internal crates
-rnova-proto = { path = "crates/rnova-proto", version = "0.1.0" }
-rnova-crypto = { path = "crates/rnova-crypto", version = "0.1.0" }
-rnova-webrtc = { path = "crates/rnova-webrtc", version = "0.1.0" }
-rnova-capture = { path = "crates/rnova-capture", version = "0.1.0" }
-rnova-encode = { path = "crates/rnova-encode", version = "0.1.0" }
-rnova-audio = { path = "crates/rnova-audio", version = "0.1.0" }
-rnova-input = { path = "crates/rnova-input", version = "0.1.0" }
-rnova-core = { path = "crates/rnova-core", version = "0.1.0" }
+rnova-proto = { path = "crates/rnova-proto", version = "1.0.0" }
+rnova-crypto = { path = "crates/rnova-crypto", version = "1.0.0" }
+rnova-webrtc = { path = "crates/rnova-webrtc", version = "1.0.0" }
+rnova-capture = { path = "crates/rnova-capture", version = "1.0.0" }
+rnova-encode = { path = "crates/rnova-encode", version = "1.0.0" }
+rnova-audio = { path = "crates/rnova-audio", version = "1.0.0" }
+rnova-input = { path = "crates/rnova-input", version = "1.0.0" }
+rnova-core = { path = "crates/rnova-core", version = "1.0.0" }

@@ -21,7 +21,13 @@ For the full compatibility audit and exclusion list, see [docs/licensing/LICENSE
 | `rusqlite` (`bundled`) | `0.33` | `MIT` | Optional `AUTH_MODE=accounts` embedded SQLite WAL |
 | `if-addrs`, `libloading`, `toml`, `regex`, `chrono`, `uuid`, `hex`, `base64` | crates.io | `MIT OR Apache-2.0` / `MIT OR BSD-3-Clause` | Networking, runtime DLL probing, `quirks.toml` |
 | `windows` | `0.61` (`microsoft/windows-rs`) | `MIT OR Apache-2.0` | Official Windows CNG TPM 2.0, DXGI, `SendInput` APIs |
-| `eframe`, `egui`, `egui-wgpu`, `wgpu`, `winit` | `0.31` / `24.x` / `0.30` | `MIT OR Apache-2.0` | Native cross-platform desktop client |
+| `eframe`, `egui`, `egui-wgpu`, `wgpu`, `winit` | `0.31` / `24.x` / `0.30` | `MIT OR Apache-2.0` | Native cross-platform desktop host & client UI |
+| `openh264` / `openh264-sys2` | `0.9.10` | `BSD-2-Clause` | Royalty-free H.264 encode/decode (Cisco OpenH264) |
+| `opus-pure` | `0.2.7` | `BSD-3-Clause` | 100% pure-Rust RFC 6716 Opus encode/decode |
+| `lettre` | `0.11` | `MIT` | Async SMTP Email OTP delivery (`rustls`) |
+| `quoted_printable` | transitive via `lettre` | `0BSD` | Zero-Clause BSD email encoding |
+| `arboard` | `3.x` | `MIT OR Apache-2.0` | Cross-platform clipboard synchronization |
+| `jni` (optional `android-jni`) | `0.22` | `MIT OR Apache-2.0` | Native Android `rnova-core` bridge |
 | `clipboard-win`, `error-code` | transitive via `arboard`/`eframe` | `BSL-1.0` | Permissive Boost Software License 1.0 |
 | `webpki-roots` | transitive via `reqwest`/`rustls` | `CDLA-Permissive-2.0` | Permissive Mozilla CA root bundle |
 | `epaint_default_fonts` | transitive via `eframe` | `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0` | Font-only exception explicitly scoped in `deny.toml` |

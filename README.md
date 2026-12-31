@@ -1,15 +1,28 @@
 # RemoteNovaDesk
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/iokime/RemoteNovaDesk)](https://github.com/iokime/RemoteNovaDesk/releases/latest)
 [![CI](https://github.com/iokime/RemoteNovaDesk/actions/workflows/ci.yml/badge.svg)](https://github.com/iokime/RemoteNovaDesk/actions/workflows/ci.yml)
 [![Hygiene & Clean-Room](https://github.com/iokime/RemoteNovaDesk/actions/workflows/hygiene-and-clean-room.yml/badge.svg)](https://github.com/iokime/RemoteNovaDesk/actions/workflows/hygiene-and-clean-room.yml)
 [![Clean-Room Policy](https://img.shields.io/badge/Engineering-Clean--Room-green.svg)](CLEAN_ROOM.md)
 
-**RemoteNovaDesk** is an open-source, commercially permissive (**Apache-2.0**), zero-trust peer-to-peer remote desktop designed to unite **ultra-low-latency gaming (up to 1080p@144 / 4K@120 HDR)** and **razor-sharp office productivity (4:4:4 chroma + smart VFR)** across **Windows Host → Windows / Android / Web Browser** — brokered exclusively by a **tiny, untrusted €4/month VPS** that never sees decrypted media, input, or private keys.
+**RemoteNovaDesk** is an open-source, commercially permissive (**Apache-2.0**), zero-trust peer-to-peer remote desktop designed to unite **ultra-low-latency gaming (up to 1080p@144 / 4K@120 HDR)** and **razor-sharp office productivity (4:4:4 chroma + smart VFR)** across **Windows Host → Windows / Android / Web Browser** — supporting both **Direct LAN (zero VPS)** and a **tiny, untrusted €4/month VPS** that never sees decrypted media, input, or private keys.
+
+## Downloads (`v1.0.0`)
+
+Grab ready-to-run artifacts from **[GitHub Releases](https://github.com/iokime/RemoteNovaDesk/releases/latest)** (verified with `SHA256SUMS.txt`):
+
+| Platform | File | Description |
+| :--- | :--- | :--- |
+| **Windows Installer** | `RemoteNovaDesk-setup-windows-x86_64.exe` | Inno Setup installer (`rnova-host.exe`, `rnova-client.exe`, `rnova-broker.exe`, `rnova-probe.exe`, `rnova-net.exe`, `rnova-desktop.exe`, `rnova-signal.exe`) |
+| **Windows Portable** | `RemoteNovaDesk-windows-x86_64.zip` | No-install portable bundle + quickstart guide |
+| **VPS Signaling (Linux)** | `RemoteNovaDesk-signal-linux-x86_64.tar.gz` | Standalone `rnova-signal` binary + Docker Compose / Caddy / coturn configs |
+| **Web PWA** | `RemoteNovaDesk-web-pwa.zip` | Static Web PWA bundle (deploy on an independent static host, never on the VPS) |
+| **Android APK** | `RemoteNovaDesk-android-arm64.apk` | Compose + StrongBox/TEE + `MediaCodec KEY_LOW_LATENCY=1` + JNI `rnova-core` |
 
 ---
 
-## Repository Structure (`v0.1.0`)
+## Repository Structure (`v1.0.0`)
 
 ```text
 RemoteNovaDesk/
@@ -17,19 +30,20 @@ RemoteNovaDesk/
 │   ├── rnova-proto/        # Canonical CBOR (ciborium), 5 presets, binary input-rt codec, path sanitizer
 │   ├── rnova-crypto/       # ECDSA P-256 (TPM 2.0 CNG + SW), Noise+SIGMA, SDP pinning, COSE_Sign1 PKI/CRL, Vault, BLAKE3 audit
 │   ├── rnova-webrtc/       # Sans-I/O str0m + dimpl (pure-Rust crypto), RFC 8489 STUN, TURN REST HMAC, P2P loopback
-│   ├── rnova-capture/      # Windows DXGI adapter/output enumeration + Smart 3-state VFR pacer + SyntheticCapture
-│   ├── rnova-encode/       # Runtime DLL probes (NVENC/AMF/oneVPL), HLSL/WGSL Split-Chroma 4:4:4, quirks.toml
-│   ├── rnova-audio/        # Opus SDP generator (Gaming 10ms + RFC 2198 Audio RED vs Office 20ms + LBRR + DTX)
-│   ├── rnova-input/        # Polish AltGr filter, MouseCoalescer, WOL magic packet, PortMap allowlist, SendInput
-│   └── rnova-core/         # Shared ClientSessionController orchestrating presets, audio, quirks, and input
+│   ├── rnova-capture/      # Windows DXGI DuplicateOutput + GDI fallback, BGRA/I420/Split-Chroma 4:4:4, VFR pacer
+│   ├── rnova-encode/       # Runtime DLL probes (NVENC/AMF/oneVPL), live OpenH264 (BSD-2-Clause) encode/decode, quirks.toml
+│   ├── rnova-audio/        # Live pure-Rust Opus (opus-pure BSD-3-Clause), WASAPI loopback/playback, RFC 2198 Audio RED
+│   ├── rnova-input/        # Polish AltGr filter, MouseCoalescer, WOL, PortMap allowlist, Clipboard, Privacy Curtain, SendInput
+│   └── rnova-core/         # Live async HostSessionEngine + ClientSessionEngine + AccountClient + optional Android JNI
 ├── server/
-│   ├── signaling/          # rnova-signal (axum 0.8 + embedded UDP STUN + optional SQLite WAL accounts & E2EE vault)
+│   ├── signaling/          # rnova-signal (axum 0.8 + STUN + SQLite WAL + SMTP lettre Email OTP + signed SMS webhook + Assist routing)
 │   └── deploy/             # €4/mo VPS Docker Compose + Caddy + optional coturn profile
+├── packaging/windows/      # Inno Setup 6 installer script (RemoteNovaDesk.iss) + Quickstart
 └── apps/
-    ├── host-windows/       # rnova-probe, rnova-broker (TPM/QR/Assist/WOL/Diag), rnova-net (--serve), rnova-desktop
-    ├── client-desktop/     # Native desktop client (eframe / wgpu / egui)
-    ├── client-web/         # Independently hosted TypeScript Web PWA (WebCrypto, WebAuthn PRF, Pointer/Keyboard Lock)
-    └── client-android/     # Kotlin + Jetpack Compose client (StrongBox/TEE Keystore, MediaCodec KEY_LOW_LATENCY=1)
+    ├── host-windows/       # rnova-host.exe (GUI + --headless), rnova-probe, rnova-broker, rnova-net, rnova-desktop
+    ├── client-desktop/     # Native desktop viewer (eframe/wgpu/egui — live H.264/Opus/Input/Drag-Drop/Vault/Tunnel/WOL)
+    ├── client-web/         # Independently hosted TypeScript Web PWA (Noise+SIGMA, CBOR, WebCrypto, WebAuthn PRF)
+    └── client-android/     # Kotlin + Jetpack Compose + JNI rnova-core + StrongBox/TEE + MediaCodec SurfaceView
 ```
 
 ---

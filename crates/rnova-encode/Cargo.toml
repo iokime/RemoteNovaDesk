@@ -1,16 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "rnova-encode"
-description = "Direct runtime GPU encoder probing (NVENC/AMF/oneVPL without proprietary SDK helpers), HLSL/WGSL Split-Chroma 4:4:4 shaders, open quirks.toml engine, and 5-preset reconfig controller"
+description = "Direct runtime GPU encoder probing (NVENC/AMF/oneVPL), live H.264 encode/decode (OpenH264 BSD-2-Clause + optional HW MFT probe), HLSL/WGSL Split-Chroma 4:4:4 shaders, and open quirks.toml engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["software-codec"]
+software-codec = ["dep:openh264"]
+
 [dependencies]
 rnova-proto.workspace = true
+rnova-capture.workspace = true
 serde.workspace = true
 toml.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 libloading = "0.8"
+openh264 = { workspace = true, optional = true }

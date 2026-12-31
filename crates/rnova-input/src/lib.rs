@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Host input handling, Polish/European `AltGr` synthetic `VK_LCONTROL` suppression,
 //! 1000 Hz mouse coalescer, Wake-on-LAN Magic Packet sender, Port Mapping SSRF allowlist,
-//! and Windows `SendInput` / Privacy Screen primitives.
+//! cross-platform clipboard sync (`arboard`), Windows `SendInput`, Privacy Curtain
+//! (`WDA_EXCLUDEFROMCAPTURE`), and Power Actions.
 
-use rnova_proto::{KeyEvent, RealtimeInput};
+use rnova_proto::{KeyEvent, PowerAction, RealtimeInput};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 
@@ -13,15 +14,12 @@ pub const VK_RMENU: u16 = 0xA5;
 
 /// Filters out the synthetic fake `VK_LCONTROL` Windows emits with the exact same timestamp
 /// immediately before physical Right Alt (`AltGr`, `VK_RMENU`, extended `0xE038`).
-///
-/// Prevents stuck `Left Ctrl` modifiers and preserves Polish diacritics (`ą ć ę ł ń ó ś ź ż`).
 #[derive(Default)]
 pub struct AltGrFilter {
     pending_lctrl_ts: Option<u32>,
 }
 
 impl AltGrFilter {
-    /// Returns `true` if the event should be forwarded, `false` if suppressed as synthetic AltGr Ctrl.
     pub fn process_win_key(
         &mut self,
         vk: u16,
@@ -30,22 +28,13 @@ impl AltGrFilter {
         timestamp_ms: u32,
     ) -> Option<(u16, bool, bool)> {
         if vk == VK_LCONTROL && !extended && down {
-            // Hold briefly until we check if an extended VK_RMENU arrives at the exact same timestamp.
             self.pending_lctrl_ts = Some(timestamp_ms);
             return None;
         }
         if vk == VK_RMENU && extended {
-            if down {
-                if self.pending_lctrl_ts == Some(timestamp_ms) {
-                    // Suppress synthetic Left Ctrl!
-                    self.pending_lctrl_ts = None;
-                }
-            } else {
-                self.pending_lctrl_ts = None;
-            }
+            self.pending_lctrl_ts = None;
             return Some((vk, true, down));
         }
-        // Any other key: flush pending real Left Ctrl first (handled via caller or direct pass)
         if vk == VK_LCONTROL && !extended && !down && self.pending_lctrl_ts.take().is_some() {
             return None;
         }
@@ -135,6 +124,14 @@ impl PortMapAllowlist {
             .insert(host_port.into().trim().to_ascii_lowercase());
     }
 
+    pub fn remove(&mut self, host_port: &str) {
+        self.allowed.remove(&host_port.trim().to_ascii_lowercase());
+    }
+
+    pub fn entries(&self) -> Vec<String> {
+        self.allowed.iter().cloned().collect()
+    }
+
     pub fn is_allowed(&self, target: &str) -> bool {
         self.allowed.contains(&target.trim().to_ascii_lowercase())
     }
@@ -185,11 +182,72 @@ impl PressedKeyTracker {
     }
 }
 
-/// Inject keyboard/mouse events on Windows using `SendInput`.
+/// Cross-platform clipboard text synchronizer with BLAKE3 deduplication.
+#[derive(Default)]
+pub struct ClipboardBridge {
+    last_hash: Option<[u8; 32]>,
+}
+
+impl ClipboardBridge {
+    /// Returns `Some(text)` if the local clipboard changed since the last poll/set.
+    pub fn poll_text_change(&mut self) -> Option<String> {
+        let mut cb = arboard::Clipboard::new().ok()?;
+        let text = cb.get_text().ok()?;
+        if text.is_empty() {
+            return None;
+        }
+        let h = *blake3::hash(text.as_bytes()).as_bytes();
+        if self.last_hash == Some(h) {
+            return None;
+        }
+        self.last_hash = Some(h);
+        Some(text)
+    }
+
+    /// Write remote clipboard text locally without triggering an echo loop.
+    pub fn set_text(&mut self, text: &str) -> bool {
+        let h = *blake3::hash(text.as_bytes()).as_bytes();
+        self.last_hash = Some(h);
+        arboard::Clipboard::new()
+            .and_then(|mut cb| cb.set_text(text))
+            .is_ok()
+    }
+}
+
+/// Execute safe host power/session actions (`Lock` / `OpenTaskManager`).
+pub fn execute_power_action(action: PowerAction) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        match action {
+            PowerAction::Lock => unsafe {
+                windows::Win32::System::Shutdown::LockWorkStation()
+                    .map_err(|e| format!("LockWorkStation failed: {e}"))
+            },
+            PowerAction::OpenTaskManager => std::process::Command::new("taskmgr.exe")
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("taskmgr failed: {e}")),
+            other => Err(format!("power action {other:?} requires elevated broker")),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!(
+            "power action {action:?} unsupported on non-Windows host"
+        ))
+    }
+}
+
+/// Inject keyboard/mouse events and manage Privacy Curtain (`WDA_EXCLUDEFROMCAPTURE`) on Windows.
 #[cfg(windows)]
 pub mod windows_input {
     use super::*;
     use rnova_proto::MouseButtonId;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use windows::core::w;
+    use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
         KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
@@ -198,6 +256,102 @@ pub mod windows_input {
         MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
         VIRTUAL_KEY,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
+        PeekMessageW, RegisterClassW, SetWindowDisplayAffinity, ShowWindow, TranslateMessage, MSG,
+        PM_REMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+
+    /// Black topmost curtain overlay hidden from DXGI/WGC capture via `WDA_EXCLUDEFROMCAPTURE`.
+    pub struct PrivacyCurtain {
+        active: Arc<AtomicBool>,
+    }
+
+    impl Default for PrivacyCurtain {
+        fn default() -> Self {
+            Self {
+                active: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+
+    impl PrivacyCurtain {
+        pub fn is_enabled(&self) -> bool {
+            self.active.load(Ordering::Relaxed)
+        }
+
+        pub fn set_enabled(&mut self, enable: bool) {
+            if enable && !self.active.swap(true, Ordering::SeqCst) {
+                let flag = self.active.clone();
+                std::thread::spawn(move || unsafe {
+                    let hinst = GetModuleHandleW(None).unwrap_or_default();
+                    let class_name = w!("RemoteNovaDeskPrivacyCurtain");
+                    let wc = WNDCLASSW {
+                        lpfnWndProc: Some(curtain_wndproc),
+                        hInstance: hinst.into(),
+                        hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                        lpszClassName: class_name,
+                        ..Default::default()
+                    };
+                    let _ = RegisterClassW(&wc);
+                    let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    let w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+                    let h = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+                    let Ok(hwnd) = CreateWindowExW(
+                        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                        class_name,
+                        w!("RemoteNovaDesk Curtain"),
+                        WS_POPUP,
+                        x,
+                        y,
+                        w,
+                        h,
+                        None,
+                        None,
+                        Some(hinst.into()),
+                        None,
+                    ) else {
+                        flag.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    let mut msg = MSG::default();
+                    while flag.load(Ordering::SeqCst) {
+                        while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    let _ = DestroyWindow(hwnd);
+                });
+            } else if !enable {
+                self.active.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    impl Drop for PrivacyCurtain {
+        fn drop(&mut self) {
+            self.active.store(false, Ordering::SeqCst);
+        }
+    }
+
+    unsafe extern "system" fn curtain_wndproc(
+        hwnd: windows::Win32::Foundation::HWND,
+        msg: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        if msg == WM_DESTROY {
+            return windows::Win32::Foundation::LRESULT(0);
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 
     pub fn inject_realtime(input: RealtimeInput) -> u32 {
         let mi = match input {
@@ -336,6 +490,27 @@ pub mod windows_input {
     }
 }
 
+/// Platform-agnostic Privacy Curtain handle (real `WDA_EXCLUDEFROMCAPTURE` overlay on Windows).
+#[cfg(not(windows))]
+#[derive(Default)]
+pub struct PrivacyCurtain {
+    enabled: bool,
+}
+
+#[cfg(not(windows))]
+impl PrivacyCurtain {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_enabled(&mut self, enable: bool) {
+        self.enabled = enable;
+    }
+}
+
+#[cfg(windows)]
+pub use windows_input::PrivacyCurtain;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,7 +518,6 @@ mod tests {
     #[test]
     fn polish_altgr_suppresses_synthetic_lctrl_at_same_timestamp() {
         let mut filter = AltGrFilter::default();
-        // Fake Left Ctrl followed by extended Right Alt at timestamp 1000
         assert_eq!(filter.process_win_key(VK_LCONTROL, false, true, 1000), None);
         assert_eq!(
             filter.process_win_key(VK_RMENU, true, true, 1000),

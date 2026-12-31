@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "rnova-capture"
-description = "Windows DXGI Desktop Duplication (+ WGC fallback) zero-copy capture, decoupled hardware cursor metadata, and Smart 3-state VFR pacing"
+description = "Windows DXGI Desktop Duplication (+ GDI BitBlt fallback) capture, BGRA/I420/Split-Chroma 4:4:4 packing, and Smart 3-state VFR pacing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,4 +20,5 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
 ] }

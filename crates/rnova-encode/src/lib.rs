@@ -1,12 +1,219 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Direct hardware encoder probing (dynamic DLL loading — zero proprietary SDK helper code!),
-//! HLSL/WGSL Split-Chroma 4:4:4 shaders, open `quirks.toml` engine, and 3-tier 4:4:4 negotiation.
+//! live H.264 encode/decode (`openh264` BSD-2-Clause), HLSL/WGSL Split-Chroma 4:4:4 shaders,
+//! open `quirks.toml` engine, and 3-tier 4:4:4 negotiation.
 
 use regex::Regex;
 use rnova_proto::{ChromaMode, PresetId, PresetSpec, StreamOverride, VideoCodec};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_QUIRKS_TOML: &str = include_str!("../quirks.toml");
+
+#[derive(Debug, thiserror::Error)]
+pub enum EncodeError {
+    #[error("codec error: {0}")]
+    Codec(String),
+    #[error("invalid dimensions {0}x{1}")]
+    InvalidDimensions(u32, u32),
+}
+
+/// Encoded H.264 Annex-B video frame produced by `LiveVideoEncoder`.
+#[derive(Debug, Clone)]
+pub struct EncodedVideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub is_keyframe: bool,
+    pub split_chroma_444: bool,
+    /// Annex-B H.264 byte stream (contains SPS/PPS/IDR on keyframes).
+    pub nalus: Vec<u8>,
+}
+
+/// Decoded RGBA8 display frame produced by `LiveVideoDecoder`.
+#[derive(Debug, Clone)]
+pub struct DecodedRgbaFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Live H.264 encoder (uses OpenH264 BSD-2-Clause software engine with live zero-teardown
+/// preset/bitrate/FPS/resolution reconfiguration and forced IDR keyframes).
+#[cfg(feature = "software-codec")]
+pub struct LiveVideoEncoder {
+    encoder: openh264::encoder::Encoder,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    force_idr: bool,
+}
+
+#[cfg(feature = "software-codec")]
+impl LiveVideoEncoder {
+    fn build_encoder(
+        fps: u32,
+        bitrate_kbps: u32,
+    ) -> Result<openh264::encoder::Encoder, EncodeError> {
+        use openh264::encoder::{
+            BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile,
+            RateControlMode, SpsPpsStrategy, UsageType,
+        };
+        use openh264::OpenH264API;
+
+        let config = EncoderConfig::new()
+            .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
+            .max_frame_rate(FrameRate::from_hz(fps.max(1) as f32))
+            .usage_type(UsageType::ScreenContentRealTime)
+            .rate_control_mode(RateControlMode::Bitrate)
+            .sps_pps_strategy(SpsPpsStrategy::ConstantId)
+            .profile(Profile::Baseline)
+            .complexity(Complexity::Low)
+            .skip_frames(false)
+            .intra_frame_period(IntraFramePeriod::from_num_frames(fps.clamp(15, 120)))
+            .num_threads(2);
+        Encoder::with_api_config(OpenH264API::from_source(), config)
+            .map_err(|e| EncodeError::Codec(e.to_string()))
+    }
+
+    pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self, EncodeError> {
+        let w = (width & !1).max(2);
+        let h = (height & !1).max(2);
+        let encoder = Self::build_encoder(fps, bitrate_kbps)?;
+        Ok(Self {
+            encoder,
+            width: w,
+            height: h,
+            fps: fps.max(1),
+            bitrate_kbps: bitrate_kbps.max(250),
+            force_idr: true,
+        })
+    }
+
+    pub fn reconfigure(
+        &mut self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+    ) -> Result<(), EncodeError> {
+        let w = (width & !1).max(2);
+        let h = (height & !1).max(2);
+        let fps = fps.max(1);
+        let kbps = bitrate_kbps.max(250);
+        if w != self.width || h != self.height || fps != self.fps || kbps != self.bitrate_kbps {
+            self.encoder = Self::build_encoder(fps, kbps)?;
+            self.width = w;
+            self.height = h;
+            self.fps = fps;
+            self.bitrate_kbps = kbps;
+            self.force_idr = true;
+        }
+        Ok(())
+    }
+
+    pub fn force_keyframe(&mut self) {
+        self.force_idr = true;
+        self.encoder.force_intra_frame();
+    }
+
+    pub fn encode_bgra(
+        &mut self,
+        bgra: &[u8],
+        src_width: u32,
+        src_height: u32,
+        split_chroma_444: bool,
+    ) -> Result<EncodedVideoFrame, EncodeError> {
+        use openh264::encoder::FrameType;
+        use openh264::formats::YUVSlices;
+
+        let target_w = self.width;
+        let target_h = if split_chroma_444 {
+            (self.height / 2).max(2) & !1
+        } else {
+            self.height
+        };
+        let scaled = rnova_capture::scale_bgra(bgra, src_width, src_height, target_w, target_h);
+        let (packed, enc_w, enc_h) = if split_chroma_444 {
+            rnova_capture::pack_split_chroma_bgra(&scaled, target_w, target_h)
+        } else {
+            (scaled, target_w, target_h)
+        };
+        if enc_w != self.width || enc_h != self.height {
+            self.reconfigure(enc_w, enc_h, self.fps, self.bitrate_kbps)?;
+        }
+        let i420 = rnova_capture::bgra_to_i420(&packed, enc_w, enc_h);
+        let yuv = YUVSlices::new(
+            (&i420.y, &i420.u, &i420.v),
+            (i420.width, i420.height),
+            (i420.width, i420.width / 2, i420.width / 2),
+        );
+        if self.force_idr {
+            self.encoder.force_intra_frame();
+            self.force_idr = false;
+        }
+        let bs = self
+            .encoder
+            .encode(&yuv)
+            .map_err(|e| EncodeError::Codec(e.to_string()))?;
+        let is_keyframe = matches!(bs.frame_type(), FrameType::IDR | FrameType::I);
+        Ok(EncodedVideoFrame {
+            width: enc_w,
+            height: enc_h,
+            is_keyframe,
+            split_chroma_444,
+            nalus: bs.to_vec(),
+        })
+    }
+}
+
+/// Live H.264 Annex-B decoder producing tightly packed RGBA8 display frames.
+#[cfg(feature = "software-codec")]
+pub struct LiveVideoDecoder {
+    decoder: openh264::decoder::Decoder,
+}
+
+#[cfg(feature = "software-codec")]
+impl LiveVideoDecoder {
+    pub fn new() -> Result<Self, EncodeError> {
+        use openh264::decoder::{Decoder, DecoderConfig, Flush};
+        use openh264::OpenH264API;
+        let cfg = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+        let decoder = Decoder::with_api_config(OpenH264API::from_source(), cfg)
+            .map_err(|e| EncodeError::Codec(e.to_string()))?;
+        Ok(Self { decoder })
+    }
+
+    pub fn decode_annex_b(
+        &mut self,
+        nalus: &[u8],
+        split_chroma_444: bool,
+    ) -> Result<Option<DecodedRgbaFrame>, EncodeError> {
+        use openh264::formats::YUVSource;
+        let Some(yuv) = self
+            .decoder
+            .decode(nalus)
+            .map_err(|e| EncodeError::Codec(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let (w, h) = yuv.dimensions();
+        let mut rgba = vec![0u8; w * h * 4];
+        yuv.write_rgba8(&mut rgba);
+        if split_chroma_444 && h >= 4 && h % 2 == 0 {
+            let (out, ow, oh) = rnova_capture::unpack_split_chroma_rgba(&rgba, w as u32, h as u32);
+            return Ok(Some(DecodedRgbaFrame {
+                width: ow,
+                height: oh,
+                rgba: out,
+            }));
+        }
+        Ok(Some(DecodedRgbaFrame {
+            width: w as u32,
+            height: h as u32,
+            rgba,
+        }))
+    }
+}
 
 /// HLSL compute shader for zero-copy `BGRA8 -> NV12` (BT.709) conversion on Windows D3D11.
 pub const HLSL_BGRA_TO_NV12: &str = r#"
@@ -46,7 +253,6 @@ pub const WGSL_SPLIT_CHROMA_444_DECODE: &str = r#"
 
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-    // Top half carries full-res Y + subsampled U/V; bottom half carries packed residual U/V.
     let baseUv = vec2<f32>(uv.x, uv.y * 0.5);
     let resUv = vec2<f32>(uv.x, 0.5 + uv.y * 0.5);
     let baseRgb = textureSampleBaseClampToEdge(frameTex, samp, baseUv).rgb;
@@ -262,10 +468,8 @@ pub fn resolve_encode_plan(
             } else if host_caps.supported_codecs.contains(&VideoCodec::Hevc)
                 || host_caps.supported_codecs.contains(&VideoCodec::Av1)
             {
-                // Tier 2: Universal hardware-accelerated Split-Chroma 4:2:0!
                 ChromaMode::SplitChroma420
             } else {
-                // Tier 3: 10-bit 4:2:0 fallback
                 ChromaMode::Yuv420_10bit
             }
         }
@@ -327,7 +531,6 @@ mod tests {
             native_hevc_444: true,
         };
 
-        // NVIDIA + native client -> Tier 1 HEVC 4:4:4
         let no_q = evaluate_quirks(&q, "windows", "NVIDIA GeForce RTX 4090 Laptop GPU");
         let p_tier1 = resolve_encode_plan(
             PresetId::O1OfficeCrisp,
@@ -343,7 +546,6 @@ mod tests {
         assert_eq!(p_tier1.chroma, ChromaMode::NativeHevc444);
         assert_eq!(p_tier1.width, 2560);
 
-        // AMD host -> Tier 2 Split-Chroma 4:2:0
         let p_tier2 = resolve_encode_plan(
             PresetId::O1OfficeCrisp,
             &StreamOverride::default(),
@@ -357,7 +559,6 @@ mod tests {
         .unwrap();
         assert_eq!(p_tier2.chroma, ChromaMode::SplitChroma420);
 
-        // Live BWE clamp on Gaming preset
         let p_bwe = resolve_encode_plan(
             PresetId::G1Competitive,
             &StreamOverride::default(),
@@ -370,5 +571,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p_bwe.target_bitrate_kbps, 12_000);
+    }
+
+    #[cfg(feature = "software-codec")]
+    #[test]
+    fn live_h264_encode_decode_reconfigure_and_split_chroma() {
+        let mut cap = rnova_capture::SyntheticCapture::new(160, 96);
+        let mut enc = LiveVideoEncoder::new(160, 96, 60, 4_000).unwrap();
+        let mut dec = LiveVideoDecoder::new().unwrap();
+
+        let frame = cap.next_frame();
+        let bgra = frame.bgra_cpu.unwrap();
+        let pkt = enc.encode_bgra(&bgra, 160, 96, false).unwrap();
+        assert!(pkt.is_keyframe);
+        assert!(!pkt.nalus.is_empty());
+        let decoded = dec.decode_annex_b(&pkt.nalus, false).unwrap().unwrap();
+        assert_eq!((decoded.width, decoded.height), (160, 96));
+
+        // Live reconfigure + Split-Chroma 4:4:4 round-trip
+        enc.reconfigure(128, 128, 30, 2_000).unwrap();
+        let pkt_sc = enc.encode_bgra(&bgra, 160, 96, true).unwrap();
+        assert!(pkt_sc.split_chroma_444);
+        assert!(pkt_sc.is_keyframe);
+        let decoded_sc = dec.decode_annex_b(&pkt_sc.nalus, true).unwrap().unwrap();
+        assert_eq!((decoded_sc.width, decoded_sc.height), (128, 64));
     }
 }

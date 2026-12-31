@@ -33,7 +33,11 @@ pub struct SignalConfig {
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
     pub google_redirect_uri: Option<String>,
+    pub smtp_url: Option<String>,
+    pub smtp_from: Option<String>,
     pub sms_webhook_url: Option<String>,
+    pub sms_webhook_secret: Option<String>,
+    pub otp_rate_limit_per_min: usize,
 }
 
 impl Default for SignalConfig {
@@ -47,7 +51,11 @@ impl Default for SignalConfig {
             google_client_id: None,
             google_client_secret: None,
             google_redirect_uri: None,
+            smtp_url: None,
+            smtp_from: None,
             sms_webhook_url: None,
+            sms_webhook_secret: None,
+            otp_rate_limit_per_min: 10,
         }
     }
 }
@@ -62,7 +70,9 @@ pub struct SignalState {
     pub cfg: Arc<SignalConfig>,
     pub db: Option<AccountsDb>,
     hosts: Arc<DashMap<String, mpsc::Sender<String>>>,
+    assist_rooms: Arc<DashMap<String, String>>,
     sessions: Arc<DashMap<String, SessionPeer>>,
+    otp_rate: Arc<DashMap<String, (i64, usize)>>,
     active_conns: Arc<AtomicUsize>,
     pub last_test_otp: Arc<DashMap<String, String>>,
 }
@@ -73,10 +83,26 @@ impl SignalState {
             cfg: Arc::new(cfg),
             db,
             hosts: Arc::new(DashMap::new()),
+            assist_rooms: Arc::new(DashMap::new()),
             sessions: Arc::new(DashMap::new()),
+            otp_rate: Arc::new(DashMap::new()),
             active_conns: Arc::new(AtomicUsize::new(0)),
             last_test_otp: Arc::new(DashMap::new()),
         }
+    }
+
+    fn allow_otp_rate(&self, key: &str) -> bool {
+        let now = now_unix();
+        let mut entry = self.otp_rate.entry(key.to_string()).or_insert((now, 0));
+        if now.saturating_sub(entry.0) >= 60 {
+            *entry = (now, 1);
+            return true;
+        }
+        if entry.1 >= self.cfg.otp_rate_limit_per_min {
+            return false;
+        }
+        entry.1 += 1;
+        true
     }
 }
 
@@ -109,6 +135,8 @@ async fn server_info(State(st): State<SignalState>) -> impl IntoResponse {
         "version": env!("CARGO_PKG_VERSION"),
         "auth_mode": if st.cfg.auth_mode_accounts { "accounts" } else { "none" },
         "google_oidc": st.cfg.google_client_id.is_some() && st.cfg.google_client_secret.is_some(),
+        "email_otp": st.cfg.auth_mode_accounts,
+        "smtp_configured": st.cfg.smtp_url.is_some(),
         "sms_otp": st.cfg.sms_webhook_url.is_some(),
         "emergency_turn": st.cfg.turn_secret.is_some(),
         "active_connections": st.active_conns.load(Ordering::Relaxed),
@@ -157,6 +185,7 @@ async fn handle_ws(socket: WebSocket, st: SignalState) {
     });
 
     let mut registered_host_id: Option<String> = None;
+    let mut registered_assist_code: Option<String> = None;
     let mut active_client_session: Option<String> = None;
     let mut authenticated = false;
 
@@ -192,6 +221,7 @@ async fn handle_ws(socket: WebSocket, st: SignalState) {
                 pubkey_sec1_hex,
                 timestamp_unix,
                 signature_hex,
+                assist_room_id,
                 ..
             } => {
                 if (now_unix() - timestamp_unix).abs() > 60 {
@@ -224,6 +254,13 @@ async fn handle_ws(socket: WebSocket, st: SignalState) {
                 }
                 let host_id = host_routing_id(&pk);
                 st.hosts.insert(host_id.clone(), tx.clone());
+                if let Some(code) = assist_room_id {
+                    let norm = code.trim().to_ascii_uppercase();
+                    if !norm.is_empty() {
+                        st.assist_rooms.insert(norm.clone(), host_id.clone());
+                        registered_assist_code = Some(norm);
+                    }
+                }
                 registered_host_id = Some(host_id.clone());
                 authenticated = true;
                 let _ = tx.try_send(
@@ -235,7 +272,21 @@ async fn handle_ws(socket: WebSocket, st: SignalState) {
                 session_id,
                 assist_room_id,
             } => {
-                let Some(host_tx) = st.hosts.get(&target_host_id).map(|v| v.clone()) else {
+                // Allow resolving an 8-char Remote Assist code into its online host_id.
+                let resolved_host_id = if let Some(ref code) = assist_room_id {
+                    let norm = code.trim().to_ascii_uppercase();
+                    st.assist_rooms
+                        .get(&norm)
+                        .map(|v| v.clone())
+                        .unwrap_or_else(|| target_host_id.clone())
+                } else {
+                    let norm = target_host_id.trim().to_ascii_uppercase();
+                    st.assist_rooms
+                        .get(&norm)
+                        .map(|v| v.clone())
+                        .unwrap_or_else(|| target_host_id.clone())
+                };
+                let Some(host_tx) = st.hosts.get(&resolved_host_id).map(|v| v.clone()) else {
                     let _ = tx.try_send(
                         serde_json::to_string(&SignalingMsg::Error {
                             code: "host_offline".into(),
@@ -256,7 +307,7 @@ async fn handle_ws(socket: WebSocket, st: SignalState) {
                 );
                 let _ = host_tx.try_send(
                     serde_json::to_string(&SignalingMsg::SessionOpen {
-                        target_host_id,
+                        target_host_id: resolved_host_id,
                         session_id: session_id.clone(),
                         assist_room_id,
                     })
@@ -320,6 +371,9 @@ async fn handle_ws(socket: WebSocket, st: SignalState) {
 
     if let Some(hid) = registered_host_id {
         st.hosts.remove(&hid);
+    }
+    if let Some(code) = registered_assist_code {
+        st.assist_rooms.remove(&code);
     }
     if let Some(sid) = active_client_session {
         st.sessions.remove(&sid);
@@ -534,11 +588,84 @@ struct OtpRequestBody {
     destination: String,
 }
 
+async fn dispatch_email_otp(
+    smtp_url: &str,
+    from: &str,
+    to: &str,
+    code: &str,
+) -> Result<(), String> {
+    use lettre::{AsyncSmtpTransport, AsyncTransport, Message as MailMsg, Tokio1Executor};
+
+    let email = MailMsg::builder()
+        .from(from.parse().map_err(|e| format!("bad SMTP_FROM: {e}"))?)
+        .to(to.parse().map_err(|e| format!("bad recipient: {e}"))?)
+        .subject("RemoteNovaDesk verification code")
+        .body(format!(
+            "Your one-time RemoteNovaDesk verification code is: {code}\n\nThis code expires in 10 minutes and only grants Plane A account discovery / encrypted vault fetch."
+        ))
+        .map_err(|e| format!("email build failed: {e}"))?;
+    let mailer: AsyncSmtpTransport<Tokio1Executor> =
+        AsyncSmtpTransport::<Tokio1Executor>::from_url(smtp_url)
+            .map_err(|e| format!("bad SMTP_URL: {e}"))?
+            .build();
+    mailer
+        .send(email)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("SMTP send failed: {e}"))
+}
+
+async fn dispatch_sms_otp(
+    url: &str,
+    secret: Option<&str>,
+    to: &str,
+    code: &str,
+) -> Result<(), String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let body = serde_json::json!({
+        "to": to,
+        "code": code,
+        "message": format!("RemoteNovaDesk code: {code} (valid 10m)"),
+    })
+    .to_string();
+    let mut req = reqwest::Client::new()
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(body.clone());
+    if let Some(sec) = secret {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(sec.as_bytes())
+            .map_err(|e| format!("HMAC error: {e}"))?;
+        mac.update(body.as_bytes());
+        req = req.header(
+            "X-RNova-Signature",
+            hex::encode(mac.finalize().into_bytes()),
+        );
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("SMS webhook failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("SMS webhook returned HTTP {}", resp.status()));
+    }
+    Ok(())
+}
+
 async fn otp_request(State(st): State<SignalState>, Json(body): Json<OtpRequestBody>) -> Response {
     let db = match require_db(&st) {
         Ok(d) => d,
         Err(r) => return r,
     };
+    let dest = body.destination.trim().to_string();
+    if dest.is_empty() || !st.allow_otp_rate(&dest) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({"error": "rate limit exceeded; retry in 60s"})),
+        )
+            .into_response();
+    }
     if body.channel == "sms" && st.cfg.sms_webhook_url.is_none() {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -552,11 +679,32 @@ async fn otp_request(State(st): State<SignalState>, Json(body): Json<OtpRequestB
     let mut raw = [0u8; 4];
     let _ = getrandom::fill(&mut raw);
     let code = format!("{:06}", u32::from_le_bytes(raw) % 1_000_000);
-    let Ok(challenge_id) = db.store_otp_challenge(&body.destination, &code, now_unix(), 600) else {
+    let Ok(challenge_id) = db.store_otp_challenge(&dest, &code, now_unix(), 600) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    // Test hook (no external mail/SMS credentials required in tests/dev)
-    st.last_test_otp.insert(challenge_id.clone(), code);
+    // Deliver via real SMTP / SMS webhook when configured; keep test hook for local/CI tests.
+    if body.channel == "email" {
+        if let (Some(smtp_url), Some(smtp_from)) =
+            (st.cfg.smtp_url.as_deref(), st.cfg.smtp_from.as_deref())
+        {
+            if let Err(e) = dispatch_email_otp(smtp_url, smtp_from, &dest, &code).await {
+                tracing::error!(error = %e, "email OTP delivery failed");
+            }
+        } else {
+            st.last_test_otp.insert(challenge_id.clone(), code);
+        }
+    } else if let Some(webhook_url) = st.cfg.sms_webhook_url.as_deref() {
+        if let Err(e) = dispatch_sms_otp(
+            webhook_url,
+            st.cfg.sms_webhook_secret.as_deref(),
+            &dest,
+            &code,
+        )
+        .await
+        {
+            tracing::error!(error = %e, "SMS OTP delivery failed");
+        }
+    }
 
     Json(serde_json::json!({
         "challenge_id": challenge_id,
@@ -790,6 +938,7 @@ mod tests {
             timestamp_unix: ts,
             signature_hex: hex::encode(sig),
             pow_nonce: None,
+            assist_room_id: None,
         };
         host_ws
             .send(tokio_tungstenite::tungstenite::Message::Text(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! RemoteNovaDesk Sans-I/O WebRTC P2P transport built on `str0m` + `dimpl` (pure-Rust crypto)
-//! with locked DTLS roles, strict SHA-256 fingerprint pinning, and RFC 5389/8489 STUN helpers.
+//! with locked DTLS roles, strict SHA-256 fingerprint pinning, live H.264 + Opus (+ RFC 2198 RED)
+//! RTP media streaming, Trickle ICE, and RFC 5389/8489 STUN helpers.
 
 pub mod nat;
 
@@ -17,13 +18,15 @@ use std::sync::Arc;
 use std::time::Instant;
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId};
-use str0m::media::{Direction, MediaKind, Mid};
+use str0m::format::Codec;
+use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt};
 use str0m::{Candidate, Event, Input, Output, Rtc};
 
 pub const DC_LABEL_INPUT_RT: &str = "input-rt";
 pub const DC_LABEL_CONTROL: &str = "control";
 
-/// Thin wrapper over `str0m::Rtc` configured for RemoteNovaDesk's zero-trust P2P sessions.
+/// Thin wrapper over `str0m::Rtc` configured for RemoteNovaDesk's zero-trust P2P sessions
+/// with real H.264 video + Opus audio (+ RFC 2198 RED) RTP transport.
 pub struct WebRtcPeer {
     pub rtc: Rtc,
     pub role: DtlsRole,
@@ -39,10 +42,14 @@ impl WebRtcPeer {
     /// Construct a new Host (passive) or Client (active) `WebRtcPeer` using pure-Rust crypto.
     pub fn new(role: DtlsRole, now: Instant) -> Result<Self, NetError> {
         let provider = Arc::new(str0m_rust_crypto::default_provider());
-        let mut rtc = Rtc::builder().set_crypto_provider(provider).build(now);
+        let mut rtc = Rtc::builder()
+            .set_crypto_provider(provider)
+            .clear_codecs()
+            .enable_h264(true)
+            .enable_opus(true, false)
+            .build(now);
 
         let fp_str = rtc.direct_api().local_dtls_fingerprint().to_string();
-        // `Fingerprint::to_string()` formats as "sha-256 XX:XX:..."
         let hex_part = fp_str.split_whitespace().nth(1).unwrap_or(&fp_str);
         let local_dtls_fp = parse_dtls_fingerprint(hex_part)?;
 
@@ -62,6 +69,24 @@ impl WebRtcPeer {
         let cand = Candidate::host(addr, "udp")
             .map_err(|e| NetError::WebRtc(format!("invalid host candidate {addr}: {e}")))?;
         self.rtc.add_local_candidate(cand);
+        Ok(())
+    }
+
+    pub fn add_srflx_candidate(
+        &mut self,
+        srflx_addr: SocketAddr,
+        base_addr: SocketAddr,
+    ) -> Result<(), NetError> {
+        let cand = Candidate::server_reflexive(srflx_addr, base_addr, "udp")
+            .map_err(|e| NetError::WebRtc(format!("invalid srflx candidate: {e}")))?;
+        self.rtc.add_local_candidate(cand);
+        Ok(())
+    }
+
+    pub fn add_remote_ice_candidate(&mut self, sdp_candidate_line: &str) -> Result<(), NetError> {
+        let cand = Candidate::from_sdp_string(sdp_candidate_line)
+            .map_err(|e| NetError::WebRtc(format!("invalid remote candidate: {e}")))?;
+        self.rtc.add_remote_candidate(cand);
         Ok(())
     }
 
@@ -91,7 +116,7 @@ impl WebRtcPeer {
     }
 
     /// Host (passive) validates the client's decrypted SDP offer against the pinned DTLS
-    /// fingerprint and returns a pinned SDP Answer.
+    /// fingerprint and returns a pinned SDP Answer (setting `sendonly` on video/audio).
     pub fn accept_pinned_offer(
         &mut self,
         offer_sdp: &str,
@@ -129,6 +154,91 @@ impl WebRtcPeer {
         Ok(())
     }
 
+    /// Resolve the negotiated H.264 payload type for the active video track.
+    pub fn negotiated_h264_pt(&mut self) -> Option<Pt> {
+        let mid = self.video_mid?;
+        let writer = self.rtc.writer(mid)?;
+        let pt = writer
+            .payload_params()
+            .find(|p| p.spec().codec == Codec::H264)
+            .map(|p| p.pt());
+        pt
+    }
+
+    /// Resolve the negotiated Opus payload type for the active audio track.
+    pub fn negotiated_opus_pt(&mut self) -> Option<Pt> {
+        let mid = self.audio_mid?;
+        let writer = self.rtc.writer(mid)?;
+        let pt = writer
+            .payload_params()
+            .find(|p| p.spec().codec == Codec::Opus)
+            .map(|p| p.pt());
+        pt
+    }
+
+    /// Send an encoded Annex-B H.264 video frame over SRTP (Host -> Client).
+    pub fn send_video_nalus(
+        &mut self,
+        nalus: &[u8],
+        wallclock: Instant,
+        rtp_ts_90khz: u64,
+        playout_delay_ms: u16,
+    ) -> Result<(), NetError> {
+        let mid = self
+            .video_mid
+            .ok_or_else(|| NetError::WebRtc("video track not negotiated".into()))?;
+        let pt = self
+            .negotiated_h264_pt()
+            .ok_or_else(|| NetError::WebRtc("H.264 payload type not negotiated".into()))?;
+        let rtp_time = MediaTime::new(rtp_ts_90khz, Frequency::NINETY_KHZ);
+        let delay = MediaTime::new(playout_delay_ms as u64, Frequency::MILLIS);
+        let writer = self
+            .rtc
+            .writer(mid)
+            .ok_or_else(|| NetError::WebRtc("video writer unavailable".into()))?;
+        writer
+            .playout_delay(MediaTime::ZERO, delay)
+            .write(pt, wallclock, rtp_time, nalus.to_vec())
+            .map_err(|e| NetError::WebRtc(format!("video write failed: {e}")))
+    }
+
+    /// Send an encoded Opus audio packet over SRTP (Host -> Client).
+    pub fn send_audio_opus(
+        &mut self,
+        opus_packet: &[u8],
+        wallclock: Instant,
+        rtp_ts_48khz: u64,
+    ) -> Result<(), NetError> {
+        let mid = self
+            .audio_mid
+            .ok_or_else(|| NetError::WebRtc("audio track not negotiated".into()))?;
+        let pt = self
+            .negotiated_opus_pt()
+            .ok_or_else(|| NetError::WebRtc("Opus payload type not negotiated".into()))?;
+        let rtp_time = MediaTime::new(rtp_ts_48khz, Frequency::FORTY_EIGHT_KHZ);
+        let writer = self
+            .rtc
+            .writer(mid)
+            .ok_or_else(|| NetError::WebRtc("audio writer unavailable".into()))?;
+        writer
+            .write(pt, wallclock, rtp_time, opus_packet.to_vec())
+            .map_err(|e| NetError::WebRtc(format!("audio write failed: {e}")))
+    }
+
+    /// Request a video keyframe (PLI) from the host (Client -> Host).
+    pub fn request_keyframe(&mut self) -> Result<(), NetError> {
+        let mid = self
+            .video_mid
+            .ok_or_else(|| NetError::WebRtc("video track not negotiated".into()))?;
+        let mut writer = self
+            .rtc
+            .writer(mid)
+            .ok_or_else(|| NetError::WebRtc("video writer unavailable".into()))?;
+        writer
+            .request_keyframe(None, KeyframeRequestKind::Pli)
+            .map_err(|e| NetError::WebRtc(format!("PLI request failed: {e}")))
+    }
+
     pub fn handle_input(&mut self, input: Input<'_>) -> Result<(), NetError> {
         self.rtc
             .handle_input(input)
@@ -151,12 +261,19 @@ impl WebRtcPeer {
     }
 
     pub fn track_event(&mut self, event: &Event) {
-        if let Event::ChannelOpen(cid, label) = event {
-            if label == DC_LABEL_INPUT_RT {
-                self.input_dc = Some(*cid);
-            } else if label == DC_LABEL_CONTROL {
-                self.control_dc = Some(*cid);
+        match event {
+            Event::ChannelOpen(cid, label) => {
+                if label == DC_LABEL_INPUT_RT {
+                    self.input_dc = Some(*cid);
+                } else if label == DC_LABEL_CONTROL {
+                    self.control_dc = Some(*cid);
+                }
             }
+            Event::MediaAdded(ma) => match ma.kind {
+                MediaKind::Video => self.video_mid = Some(ma.mid),
+                MediaKind::Audio => self.audio_mid = Some(ma.mid),
+            },
+            _ => {}
         }
     }
 }
@@ -195,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn end_to_end_localhost_webrtc_p2p_with_noise_sigma_pinning() {
+    fn end_to_end_localhost_webrtc_p2p_with_noise_sigma_pinning_and_media() {
         let now_unix = 1_767_170_000i64;
         let t0 = Instant::now();
 
@@ -211,7 +328,6 @@ mod tests {
         host_peer.add_local_udp_candidate(host_addr).unwrap();
         client_peer.add_local_udp_candidate(client_addr).unwrap();
 
-        // Full 3-message Noise + SIGMA P-256 handshake pinning DTLS fingerprints
         let host_id = InMemoryP256Signer::generate().unwrap();
         let client_id = InMemoryP256Signer::generate().unwrap();
         let mut replay = ReplayCache::default();
@@ -231,7 +347,6 @@ mod tests {
             .unwrap();
         let mut h_sess = h_hs.process_msg3(&msg3, now_unix).unwrap();
 
-        // Encrypted SDP exchange through Noise
         let offer_sdp = client_peer.create_client_offer().unwrap();
         let sealed_offer = c_sess.seal_signaling(offer_sdp.as_bytes()).unwrap();
         let opened_offer =
@@ -250,14 +365,24 @@ mod tests {
         let mut client_confirmed = false;
         let mut host_got_mouse = false;
         let mut host_got_preset = false;
+        let mut client_got_video = false;
+        let mut client_got_audio = false;
         let mut sent_client_payloads = false;
         let mut host_sent_confirm = false;
+        let mut host_sent_media = false;
         let mut buf = vec![0u8; 2048];
         let deadline = Instant::now() + Duration::from_secs(10);
 
+        // Minimal valid Annex-B H.264 IDR dummy NALU & Opus payload for RTP framing verification
+        let sample_h264: &[u8] = &[
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xF6, 0x80, 0x00,
+            0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+            0x21, 0xA0,
+        ];
+        let sample_opus: &[u8] = &[0xFC, 0xFF, 0xFE, 0x01, 0x02, 0x03];
+
         while Instant::now() < deadline {
             let now = Instant::now();
-            // Drain host outputs
             loop {
                 match host_peer.poll_output().unwrap() {
                     Output::Transmit(tx) => {
@@ -308,8 +433,16 @@ mod tests {
                     host_sent_confirm = true;
                 }
             }
+            if host_confirmed
+                && !host_sent_media
+                && host_peer.video_mid.is_some()
+                && host_peer.audio_mid.is_some()
+            {
+                let _ = host_peer.send_video_nalus(sample_h264, now, 3000, 0);
+                let _ = host_peer.send_audio_opus(sample_opus, now, 480);
+                host_sent_media = true;
+            }
 
-            // Drain client outputs
             loop {
                 match client_peer.poll_output().unwrap() {
                     Output::Transmit(tx) => {
@@ -317,14 +450,22 @@ mod tests {
                     }
                     Output::Event(ev) => {
                         client_peer.track_event(&ev);
-                        if let Event::ChannelData(cd) = ev {
-                            if Some(cd.id) == client_peer.control_dc {
+                        match ev {
+                            Event::ChannelData(cd) if Some(cd.id) == client_peer.control_dc => {
                                 let msg: ControlMsg = from_cbor_strict(&cd.data).unwrap();
                                 if let ControlMsg::PostDtlsConfirm { tag } = msg {
                                     c_sess.verify_peer_dc_confirm(&tag).unwrap();
                                     client_confirmed = true;
                                 }
                             }
+                            Event::MediaData(md) => {
+                                if Some(md.mid) == client_peer.video_mid {
+                                    client_got_video = true;
+                                } else if Some(md.mid) == client_peer.audio_mid {
+                                    client_got_audio = true;
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     Output::Timeout(_) => break,
@@ -356,11 +497,16 @@ mod tests {
                 }
             }
 
-            if host_confirmed && client_confirmed && host_got_mouse && host_got_preset {
+            if host_confirmed
+                && client_confirmed
+                && host_got_mouse
+                && host_got_preset
+                && client_got_video
+                && client_got_audio
+            {
                 return;
             }
 
-            // Pump incoming UDP packets
             while let Ok((n, src)) = host_sock.recv_from(&mut buf) {
                 if let Ok(contents) = (&buf[..n]).try_into() {
                     let _ = host_peer.handle_input(Input::Receive(
@@ -393,7 +539,7 @@ mod tests {
         }
 
         panic!(
-            "WebRTC loopback timed out: host_confirmed={host_confirmed}, client_confirmed={client_confirmed}, mouse={host_got_mouse}, preset={host_got_preset}"
+            "WebRTC loopback timed out: host_c={host_confirmed}, client_c={client_confirmed}, mouse={host_got_mouse}, preset={host_got_preset}, video={client_got_video}, audio={client_got_audio}"
         );
     }
 }

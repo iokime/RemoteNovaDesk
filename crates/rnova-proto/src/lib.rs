@@ -145,6 +145,7 @@ mod tests {
             timestamp_unix: 1_700_000_000,
             signature_hex: "112233".into(),
             pow_nonce: None,
+            assist_room_id: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SignalingMsg = serde_json::from_str(&json).unwrap();

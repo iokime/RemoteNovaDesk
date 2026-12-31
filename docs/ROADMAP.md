@@ -1,6 +1,6 @@
 # RemoteNovaDesk — Project Roadmap
 
-> **Current Stage:** End-to-End `v0.1.0` Implementation (Workspace crates, Signaling + STUN + E2EE Vault, Windows host binaries, Desktop client, Web PWA, Android Compose shell, and full CI matrix implemented).
+> **Current Stage:** **`v1.0.0` Release** — Full live media stack (DXGI+GDI capture, OpenH264 + Split-Chroma 4:4:4, pure-Rust Opus + WASAPI, WebRTC H.264/Opus RTP), SMTP/SMS OTP + Assist routing, GUI `rnova-host.exe` & `rnova-client.exe`, Web PWA (`Noise_NN_25519_ChaChaPoly_SHA256` + CBOR), Android Compose + `jni` bridge, Inno Setup installer, and automated GitHub Releases (`SHA256SUMS.txt`).
 
 ---
 

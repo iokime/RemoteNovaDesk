@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x86_64 (Installer + Portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --release --locked -p rnova-host -p rnova-client -p rnova-signal
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build Inno Setup installer (.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-release | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc packaging\windows\RemoteNovaDesk.iss
+      - name: Build portable ZIP
+        shell: pwsh
+        run: |
+          $stage = "dist-release\portable-win"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target\release\rnova-host.exe,target\release\rnova-client.exe,target\release\rnova-broker.exe,target\release\rnova-probe.exe,target\release\rnova-net.exe,target\release\rnova-desktop.exe,target\release\rnova-signal.exe $stage
+          Copy-Item LICENSE,NOTICE,THIRD_PARTY_NOTICES.md,packaging\windows\README-QUICKSTART.txt $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist-release\RemoteNovaDesk-windows-x86_64.zip" -Force
+          Remove-Item -Recurse -Force $stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            dist-release/RemoteNovaDesk-setup-windows-x86_64.exe
+            dist-release/RemoteNovaDesk-windows-x86_64.zip
+
+  build-linux-signal:
+    name: Linux x86_64 (rnova-signal VPS binary)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config cmake nasm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build rnova-signal release
+        run: cargo build --release --locked -p rnova-signal
+      - name: Package tarball
+        run: |
+          mkdir -p dist-release/signal-pkg
+          cp target/release/rnova-signal LICENSE NOTICE THIRD_PARTY_NOTICES.md server/deploy/docker-compose.yml server/deploy/Caddyfile server/deploy/turnserver.conf.example dist-release/signal-pkg/
+          tar -czf dist-release/RemoteNovaDesk-signal-linux-x86_64.tar.gz -C dist-release/signal-pkg .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-signal-release
+          path: dist-release/RemoteNovaDesk-signal-linux-x86_64.tar.gz
+
+  build-web-pwa:
+    name: Web PWA Static Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Web PWA
+        working-directory: apps/client-web
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Package Web PWA ZIP
+        run: |
+          mkdir -p dist-release
+          cd apps/client-web/dist && zip -r ../../../dist-release/RemoteNovaDesk-web-pwa.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-pwa-release
+          path: dist-release/RemoteNovaDesk-web-pwa.zip
+
+  build-android:
+    name: Android APK (ARM64 + JNI rnova-core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Build native Android JNI library (best-effort arm64-v8a)
+        id: ndk
+        continue-on-error: true
+        run: |
+          if [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* | sort -V | tail -n1)
+            export ANDROID_NDK_HOME="$NDK_DIR"
+            echo "Using NDK: $ANDROID_NDK_HOME"
+            cargo install cargo-ndk --locked || true
+            cargo ndk -t arm64-v8a -o apps/client-android/app/src/main/jniLibs build --release -p rnova-core --no-default-features --features android-jni
+          else
+            echo "No NDK installed; packaging Compose APK shell"
+          fi
+      - name: Build Android APK
+        working-directory: apps/client-android
+        run: gradle testDebugUnitTest assembleDebug
+      - name: Copy APK
+        run: |
+          mkdir -p dist-release
+          cp apps/client-android/app/build/outputs/apk/debug/app-debug.apk dist-release/RemoteNovaDesk-android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist-release/RemoteNovaDesk-android-arm64.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux-signal, build-web-pwa, build-android]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/RemoteNovaDesk-setup-windows-x86_64.exe
+            artifacts/RemoteNovaDesk-windows-x86_64.zip
+            artifacts/RemoteNovaDesk-signal-linux-x86_64.tar.gz
+            artifacts/RemoteNovaDesk-web-pwa.zip
+            artifacts/RemoteNovaDesk-android-arm64.apk
+            artifacts/SHA256SUMS.txt

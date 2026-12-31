@@ -227,6 +227,7 @@ async fn full_stack_accounts_stun_ws_noise_webrtc_and_audit() {
             timestamp_unix: now_unix,
             signature_hex: hex::encode(reg_sig),
             pow_nonce: None,
+            assist_room_id: None,
         },
     )
     .await;

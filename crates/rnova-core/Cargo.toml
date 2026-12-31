@@ -1,19 +1,47 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "rnova-core"
-description = "Shared client session core (orchestrates rnova-proto, rnova-crypto, rnova-webrtc, presets, and optional JNI hooks for Android)"
+description = "Shared live P2P session engine (Host + Client, VPS signaling + Direct LAN, H.264/Opus/Input/Clipboard/FileTransfer/PortMap/WOL/AccountClient) + optional Android JNI bridge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["software-codec"]
+software-codec = ["rnova-encode/software-codec"]
+android-jni = ["dep:jni"]
+
 [dependencies]
 rnova-proto.workspace = true
 rnova-crypto.workspace = true
 rnova-webrtc.workspace = true
+rnova-capture.workspace = true
 rnova-encode.workspace = true
 rnova-audio.workspace = true
 rnova-input.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+str0m.workspace = true
+base64.workspace = true
+hex.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+getrandom.workspace = true
+reqwest.workspace = true
+axum.workspace = true
+dashmap.workspace = true
+jni = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3.19"

@@ -15,6 +15,12 @@ import {
   buildGoogleStartUrl,
   normalizeHttpBase,
 } from "../src/net/webrtcClient";
+import { decodeCborStrict, encodeCbor } from "../src/crypto/cbor";
+import {
+  NoiseSymmetricState,
+  computeDcConfirmTag,
+  generateNoiseEphemeral,
+} from "../src/crypto/noiseSigma";
 
 describe("SDP pinning & MITM protection", () => {
   const fpHex = "AA".repeat(32);
@@ -88,5 +94,34 @@ describe("Signaling HTTP helpers & WebGPU Split-Chroma shader", () => {
   it("exposes Split-Chroma 4:4:4 WGSL fragment shader", () => {
     expect(WGSL_SPLIT_CHROMA_444_SHADER).toContain("fn fs_main");
     expect(WGSL_SPLIT_CHROMA_444_SHADER).toContain("textureSampleBaseClampToEdge");
+  });
+});
+
+describe("Canonical CBOR & Noise_NN_25519_ChaChaPoly_SHA256", () => {
+  it("encodes/decodes CBOR strictly and rejects trailing garbage", () => {
+    const encoded = encodeCbor({ preset: "o1_office_crisp", fps: 60, ok: true });
+    expect(decodeCborStrict(encoded)).toEqual({ preset: "o1_office_crisp", fps: 60, ok: true });
+    const withTrail = new Uint8Array([...encoded, 0x00]);
+    expect(() => decodeCborStrict(withTrail)).toThrow(/trailing/);
+  });
+
+  it("completes Noise symmetric state split and DC confirm HMAC", () => {
+    const alice = new NoiseSymmetricState();
+    const bob = new NoiseSymmetricState();
+    const eA = generateNoiseEphemeral();
+    const eB = generateNoiseEphemeral();
+    alice.mixHash(eA.pub);
+    bob.mixHash(eA.pub);
+    alice.mixHash(eB.pub);
+    bob.mixHash(eB.pub);
+    const [aSend, aRecv] = alice.split();
+    const [bSend, bRecv] = bob.split();
+    const ct = aSend.encryptWithAd(new Uint8Array(0), new TextEncoder().encode("sdp-offer"));
+    expect(new TextDecoder().decode(bSend.decryptWithAd(new Uint8Array(0), ct))).toBe("sdp-offer");
+    const ct2 = bRecv.encryptWithAd(new Uint8Array(0), new TextEncoder().encode("sdp-answer"));
+    expect(new TextDecoder().decode(aRecv.decryptWithAd(new Uint8Array(0), ct2))).toBe("sdp-answer");
+
+    const tag = computeDcConfirmTag(alice.h, 1, new Uint8Array(32).fill(1), new Uint8Array(32).fill(2));
+    expect(tag.length).toBe(32);
   });
 });
